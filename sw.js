@@ -1,10 +1,11 @@
-// Ev Kasa servis çalışanı — sürüm 2
+// Ev Kasa servis çalışanı — sürüm 3
 // Önce internetten en yeni dosyayı dener, internet yoksa kayıtlı kopyayı açar.
-// Böylece yeni sürümler telefona kendiliğinden gelir, çevrimdışı da çalışır.
-const CACHE = 'ev-kasa-v2';
-const ASSETS = ['./', './index.html', './app.js', './app.js?v=2', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
+const CACHE = 'ev-kasa-v3';
+const ASSETS = ['./', './index.html', './app.js?v=3', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE)
+    .then(c => Promise.all(ASSETS.map(u => fetch(new Request(u, { cache: 'reload' })).then(r => r.ok ? c.put(u, r) : null).catch(() => null))))
+    .then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
@@ -15,12 +16,14 @@ self.addEventListener('fetch', e => {
   e.respondWith((async () => {
     const cache = await caches.open(CACHE);
     try {
-      const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 5000));
-      const res = await Promise.race([fetch(req, { cache: 'no-store' }), timeout]);
+      const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 6000));
+      // Adresi yeniden kurarak iste: sayfa açılış isteklerinde de çalışır, tarayıcı önbelleğini atlar.
+      const res = await Promise.race([fetch(req.url, { cache: 'no-store', credentials: 'same-origin' }), timeout]);
       if (res && res.ok) cache.put(req, res.clone());
       return res;
     } catch (err) {
-      return (await cache.match(req)) || (await cache.match(req, { ignoreSearch: true })) || (req.mode === 'navigate' ? cache.match('./index.html') : Response.error());
+      return (await cache.match(req)) || (await cache.match(req, { ignoreSearch: true })) ||
+        (req.mode === 'navigate' ? (await cache.match('./index.html')) || Response.error() : Response.error());
     }
   })());
 });

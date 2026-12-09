@@ -1,4 +1,18 @@
 'use strict';
+/* Eski sayfa ile yeni kod karışırsa: kayıtlı eski dosyaları temizle, sayfayı yeniden yükle.
+   Veriler (localStorage) bu işlemden etkilenmez. */
+if (!document.getElementById('reportTab')) {
+  (async () => {
+    try {
+      if (navigator.serviceWorker) { const regs = await navigator.serviceWorker.getRegistrations(); await Promise.all(regs.map(r => r.unregister())); }
+      if (window.caches) { const ks = await caches.keys(); await Promise.all(ks.map(k => caches.delete(k))); }
+    } catch (e) {}
+    const n = Number(sessionStorage.getItem('ek_heal') || 0);
+    if (n < 3) { sessionStorage.setItem('ek_heal', String(n + 1)); location.replace(location.pathname + '?yeni=' + Date.now()); }
+    else document.body.insertAdjacentHTML('afterbegin', '<div style="background:#7c3037;color:#fff;padding:14px;font:15px sans-serif">Yeni sürüm yüklenemedi. Uygulamayı kapatıp birkaç dakika sonra tekrar açın. Verileriniz güvende.</div>');
+  })();
+  throw new Error('Eski sayfa algılandı, yenileniyor');
+}
 /* Ev Kasa & Cari — sürüm 2
    Veriler yalnızca bu cihazda (localStorage) saklanır. Kişi ve firma isimleri
    koda yazılmaz; kullanıcı Ayarlar'dan girer. */
@@ -590,6 +604,7 @@ function connectivity() { $('offline').textContent = navigator.onLine ? 'Çevrim
 window.addEventListener('online', connectivity); window.addEventListener('offline', connectivity); connectivity();
 
 render();
+try { sessionStorage.removeItem('ek_heal'); } catch (e) {}
 if (!S().named && !loadFailed) openSettings(true);
 if (!loadFailed && (!state.rates.updated || Date.now() - state.rates.updated > 3600000)) fetchRates(false);
 
