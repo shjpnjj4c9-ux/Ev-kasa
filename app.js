@@ -16,7 +16,7 @@ if (!document.getElementById('reportTab')) {
 /* Ev Kasa & Cari — sürüm 2
    Veriler yalnızca bu cihazda (localStorage) saklanır. Kişi ve firma isimleri
    koda yazılmaz; kullanıcı Ayarlar'dan girer. */
-const APP_VERSION = 2;
+const APP_VERSION = 4;
 const KEY = 'ev_kasa_data_v2';
 const LEGACY_KEYS = [atob('c2FiYW5fZGVuaXpfa2FzYV92MQ==')]; // 1. sürümün kayıt anahtarı
 const DRAWERS = ['d1', 'd2'];
@@ -42,6 +42,14 @@ const fmt = (x, d = 3) => num(x).toLocaleString('tr-TR', { maximumFractionDigits
 const tl = x => num(x).toLocaleString('tr-TR', { maximumFractionDigits: 0 }) + ' ₺';
 const monthKey = ts => { const d = new Date(ts); return d.getFullYear() + '-' + pad(d.getMonth() + 1); };
 const monthName = k => { const [y, m] = k.split('-').map(Number); return new Date(y, m - 1, 1).toLocaleString('tr-TR', { month: 'long', year: 'numeric' }); };
+const dayKey = ts => { const d = new Date(ts); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
+const toDateInput = ts => ts ? dayKey(ts) : '';
+function fromDateInput(v, keepTs) { // "2026-12-09" → zaman damgası (saat korunur)
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v || ''); if (!m) return 0;
+  const k = keepTs ? new Date(keepTs) : new Date();
+  return new Date(+m[1], +m[2] - 1, +m[3], k.getHours(), k.getMinutes()).getTime();
+}
+const fmtDay = ts => { const d = new Date(ts); return pad(d.getDate()) + '.' + pad(d.getMonth() + 1) + '.' + d.getFullYear(); };
 function parseTr(s) { // "5.12.2026 09:54" → zaman damgası
   const m = /(\d{1,2})\.(\d{1,2})\.(\d{2,4})\D+(\d{1,2}):(\d{2})/.exec(String(s || ''));
   if (!m) return 0; let y = +m[3]; if (y < 100) y += 2000;
@@ -53,8 +61,8 @@ function button(label, cls, onClick) { const b = txt('button', label, 'btn ' + (
 
 /* ---------- veri yapısı ---------- */
 const emptyDrawer = () => ({ usd: 0, eur: 0, try: 0, g24: 0, g22: [], logs: [] });
-const defaultSettings = () => ({ drawerNames: { d1: '', d2: '' }, cariName: '', cariPerson: '', debtTitle: '', initials: '', named: false, lastBackup: 0 });
-const emptyState = () => ({ version: APP_VERSION, drawer: 'd1', safe: { d1: emptyDrawer(), d2: emptyDrawer() }, cari: { usd: 0, eur: 0, try: 0, logs: [] }, debts: [], rates: { usd: 0, eur: 0, g24: 0, g22: 0, updated: 0, source: '' }, settings: defaultSettings() });
+const defaultSettings = () => ({ drawerNames: { d1: '', d2: '' }, cariName: '', cariPerson: '', debtTitle: '', initials: '', named: false, lastBackup: 0, extraTo: 'd1' });
+const emptyState = () => ({ version: APP_VERSION, drawer: 'd1', safe: { d1: emptyDrawer(), d2: emptyDrawer() }, cari: { usd: 0, eur: 0, try: 0, logs: [] }, debts: [], rates: { usd: 0, eur: 0, g24: 0, g22: 0, updated: 0, source: '' }, settings: defaultSettings(), rent: { tenants: [] }, history: [] });
 
 function fixLog(l) {
   const o = Object.assign({}, l);
@@ -67,7 +75,7 @@ function fixDebt(d) {
   return {
     id: d.id || uid(), person: String(d.person || 'Belirtilmedi'), amount: num(d.amount),
     unit: ['$', '€', '₺'].includes(d.unit) ? d.unit : '₺', date: d.date || (ts ? fmtDate(ts) : ''), ts,
-    note: String(d.note || ''), closed: !!d.closed, closedTs: num(d.closedTs),
+    note: String(d.note || ''), closed: !!d.closed, closedTs: num(d.closedTs), due: num(d.due),
     payments: Array.isArray(d.payments) ? d.payments.map(p => ({ id: p.id || uid(), ts: num(p.ts) || parseTr(p.date), date: p.date || '', amount: num(p.amount), note: String(p.note || '') })) : []
   };
 }
@@ -93,13 +101,16 @@ function migrate(s) {
   CUR.forEach(c => out.cari[c] = num(cari[c]));
   out.cari.logs = Array.isArray(cari.logs) ? cari.logs.map(fixLog) : [];
   out.debts = Array.isArray(s.debts) ? s.debts.map(fixDebt) : [];
+  const ten = s.rent && Array.isArray(s.rent.tenants) ? s.rent.tenants : [];
+  out.rent.tenants = ten.map(t => ({ id: t.id || uid(), name: String(t.name || 'Kiracı'), prop: String(t.prop || 'Mülk'), unitLabel: String(t.unitLabel || ''), amount: num(t.amount), cur: ['$', '€', '₺'].includes(t.cur) ? t.cur : '₺', day: Math.min(31, Math.max(1, num(t.day) || 1)), start: /^\d{4}-\d{2}$/.test(t.start) ? t.start : monthKey(Date.now()), active: t.active !== false, note: String(t.note || ''), pays: (t.pays && typeof t.pays === 'object') ? t.pays : {} }));
+  out.history = Array.isArray(s.history) ? s.history.filter(h => h && /^\d{4}-\d{2}-\d{2}$/.test(h.d)).map(h => ({ d: h.d, d1: num(h.d1), d2: num(h.d2), all: num(h.all) })) : [];
   if (s.rates && typeof s.rates === 'object') ['usd', 'eur', 'g24', 'g22', 'updated'].forEach(k => out.rates[k] = num(s.rates[k]));
   if (s.rates && s.rates.source) out.rates.source = String(s.rates.source);
   if (s.settings && typeof s.settings === 'object') {
     const st = s.settings, o = out.settings;
     if (st.drawerNames) DRAWERS.forEach(k => o.drawerNames[k] = String(st.drawerNames[k] || ''));
     ['cariName', 'cariPerson', 'debtTitle', 'initials'].forEach(k => o[k] = String(st[k] || ''));
-    o.named = !!st.named; o.lastBackup = num(st.lastBackup);
+    o.named = !!st.named; o.lastBackup = num(st.lastBackup); o.extraTo = ['d1', 'd2', 'none'].includes(st.extraTo) ? st.extraTo : 'd1';
   }
   return out;
 }
@@ -169,8 +180,11 @@ function renderLabels() {
   $('emblem').textContent = S().initials || 'EK';
   document.querySelectorAll('[data-drawer]').forEach(b => { b.textContent = drawerName(b.dataset.drawer); b.classList.toggle('active', b.dataset.drawer === state.drawer); });
   document.querySelectorAll('.drawerSelect').forEach(sel => {
-    const v = sel.value; sel.replaceChildren(...DRAWERS.map(k => { const o = txt('option', drawerName(k)); o.value = k; return o; }));
-    sel.value = DRAWERS.includes(v) ? v : state.drawer;
+    const v = sel.value, extra = sel.dataset.extra;
+    const opts = DRAWERS.map(k => { const o = txt('option', drawerName(k)); o.value = k; return o; });
+    if (extra) { const o = txt('option', 'Hiçbirine ekleme'); o.value = 'none'; opts.push(o); }
+    sel.replaceChildren(...opts);
+    sel.value = extra ? (['d1', 'd2', 'none'].includes(v) ? v : S().extraTo) : (DRAWERS.includes(v) ? v : state.drawer);
   });
   $('tabCari').textContent = cariName(); $('tabDebt').textContent = debtTitle();
   $('cariLabel').textContent = cariName() + ' · ' + cariPerson();
@@ -187,19 +201,55 @@ function renderBackupBanner() {
   if (show) $('backupBannerText').textContent = lb ? 'Son yedeğin ' + days + ' gün önce alındı. Haftada bir yedek almanı öneririm.' : 'Henüz yedek almadın. Verilerin sadece bu telefonda duruyor.';
 }
 
+// Cari bakiyesi ve açık alacaklar (TL karşılığı)
+function rateOf(cur) { const r = state.rates; return cur === 'try' ? 1 : cur === 'usd' ? r.usd : cur === 'eur' ? r.eur : 0; }
+function extras() {
+  const cari = {}, debt = { usd: 0, eur: 0, try: 0 };
+  CUR.forEach(c => cari[c] = num(state.cari[c]));
+  state.debts.filter(d => !d.closed).forEach(d => { debt[unitCur[d.unit]] += debtLeft(d); });
+  const cariTl = CUR.reduce((a, c) => a + cari[c] * rateOf(c), 0), debtTl = CUR.reduce((a, c) => a + debt[c] * rateOf(c), 0);
+  return { cari, debt, cariTl, debtTl, tl: cariTl + debtTl };
+}
+function drawerTotal(k) { return sum(drawerValue(state.safe[k])) + (S().extraTo === k ? extras().tl : 0); }
+const curLine = o => CUR.filter(c => Math.abs(o[c]) > 1e-9).map(c => fmt(o[c]) + ' ' + units[c]).join(' + ') || '0';
+function tline(label, amount, value) {
+  const row = txt('div', '', 'tline'), l = txt('span', label + ': '); l.append(txt('b', amount));
+  row.append(l, txt('span', value)); return row;
+}
 function renderTotal(d) {
-  const v = drawerValue(d), total = sum(v);
-  $('totalLabel').textContent = 'Toplam varlık · ' + drawerName(state.drawer);
-  $('totalThis').textContent = '≈ ' + tl(total);
+  const v = drawerValue(d), k = state.drawer, ex = extras(), withEx = S().extraTo === k;
+  $('totalLabel').textContent = 'Toplam varlık · ' + drawerName(k);
+  $('totalThis').textContent = '≈ ' + tl(drawerTotal(k));
   const host = $('totalBreak'); host.replaceChildren();
-  [['usd', 'Dolar'], ['eur', 'Euro'], ['try', 'TL'], ['g24', '24 ayar'], ['g22', '22 ayar']].forEach(([k, n]) => { if (v[k] > 0) host.append(txt('div', n + ': ' + tl(v[k]))); });
-  const all = DRAWERS.reduce((a, k) => a + sum(drawerValue(state.safe[k])), 0);
-  $('totalAll').textContent = 'İki çekmece toplamı: ≈ ' + tl(all);
-  const r = state.rates, miss = DRAWERS.flatMap(k => missingRates(state.safe[k]));
+  const show = (label, qty, val) => host.append(tline(label, qty, val ? '≈ ' + tl(val) : (qty === '0' ? '' : 'kur yok')));
+  if (d.usd) show('Dolar', fmt(d.usd) + ' $', v.usd);
+  if (d.eur) show('Euro', fmt(d.eur) + ' €', v.eur);
+  if (d.try) show('TL', fmt(d.try) + ' ₺', v.try);
+  if (d.g24) show('24 ayar', fmt(d.g24) + ' gr', v.g24);
+  if (g22Sum(d)) show('22 ayar', fmt(g22Sum(d)) + ' gr', v.g22);
+  if (withEx && CUR.some(c => ex.cari[c])) show(cariName(), curLine(ex.cari), ex.cariTl);
+  if (withEx && CUR.some(c => ex.debt[c])) show(debtTitle() + ' (alacak)', curLine(ex.debt), ex.debtTl);
+  if (!host.children.length) host.append(txt('div', 'Bu çekmecede henüz varlık yok.'));
+  const all = DRAWERS.reduce((a, x) => a + drawerTotal(x), 0);
+  $('totalAll').textContent = 'Genel toplam (iki çekmece' + (S().extraTo !== 'none' ? ', cari ve alacaklar dahil' : '') + '): ≈ ' + tl(all);
+  const r = state.rates, miss = DRAWERS.flatMap(x => missingRates(state.safe[x]));
+  if ((CUR.some(c => ex.cari[c] || ex.debt[c])) && ((ex.cari.usd || ex.debt.usd) && !r.usd || (ex.cari.eur || ex.debt.eur) && !r.eur)) miss.push('Dolar/Euro');
   const warn = [];
   if (miss.length) warn.push('Kuru girilmemiş: ' + [...new Set(miss)].join(', ') + '. "Kurlar" düğmesinden güncelle.');
   if (r.updated && Date.now() - r.updated > DAY) warn.push('Kurlar ' + fmtDate(r.updated) + ' tarihli, güncel olmayabilir.');
   $('ratesWarn').textContent = warn.join(' ');
+  recordHistory();
+}
+// Grafik için her gün bir kez toplamı kaydet
+function recordHistory() {
+  const r = state.rates; if (!r.usd || loadFailed) return;
+  const today = dayKey(Date.now()), snap = { d: today, d1: Math.round(drawerTotal('d1')), d2: Math.round(drawerTotal('d2')) };
+  snap.all = snap.d1 + snap.d2;
+  const last = state.history[state.history.length - 1];
+  if (last && last.d === today) { if (last.all === snap.all && last.d1 === snap.d1) return; Object.assign(last, snap); }
+  else state.history.push(snap);
+  if (state.history.length > 800) state.history.splice(0, state.history.length - 800);
+  try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
 }
 
 function renderSafe() {
@@ -266,6 +316,12 @@ function renderDebts() {
     left.append(txt('strong', d.person + ': ' + fmt(left$) + ' ' + d.unit + ' kaldı'), txt('div', 'Toplam ' + fmt(d.amount) + ' ' + d.unit + (paid ? ' · Ödenen ' + fmt(paid) + ' ' + d.unit : '') + ' · ' + (d.date || '') + (d.note ? ' · ' + d.note : ''), 'muted'));
     const btns = txt('div', '', 'row'); btns.style.flexDirection = 'column'; btns.style.alignItems = 'stretch'; btns.style.gap = '6px';
     btns.append(button('Tahsilat', 'in small', () => openPay(d.id)), button('Düzenle', 'small', () => editDebt(d.id)));
+    if (d.due) {
+      const late = Math.floor((Date.now() - d.due) / DAY);
+      const b = txt('span', late > 0 ? 'Vade ' + fmtDay(d.due) + ' · ' + late + ' gün geçti' : 'Vade ' + fmtDay(d.due), 'badge ' + (late > 0 ? 'late' : 'wait'));
+      b.style.marginTop = '6px'; left.append(b);
+      if (late > 0) el.style.borderColor = '#7c3037';
+    }
     top.append(left, btns); el.append(top);
     d.payments.slice().reverse().forEach(p => { const row = txt('div', '', 'pay'); row.append(txt('span', (p.date || '') + (p.note ? ' · ' + p.note : '')), txt('span', '+' + fmt(p.amount) + ' ' + d.unit, 'pos')); el.append(row); });
     $('debtList').append(el);
@@ -329,6 +385,15 @@ function renderReport() {
     if (given || got) drow.push([u, { t: fmt(given), cls: 'neg' }, { t: fmt(got), cls: 'pos' }]);
   });
   if (drow.length) body.append(table(['Birim', 'Verilen', 'Tahsil edilen'], drow)); else body.append(txt('div', 'Bu ay borç hareketi yok.', 'empty'));
+  body.append(txt('div', 'Kira', 'label')); body.lastChild.style.margin = '16px 0 4px';
+  const rrow = [];
+  ['₺', '$', '€'].forEach(u => {
+    const ts = state.rent.tenants.filter(t => t.cur === u);
+    const exp = ts.filter(t => tenantDue(t, mk)).reduce((a, t) => a + t.amount, 0), got = ts.reduce((a, t) => a + (t.pays[mk] ? num(t.pays[mk].amount) : 0), 0);
+    if (exp || got) rrow.push([u, fmt(exp), { t: fmt(got), cls: 'pos' }, { t: fmt(Math.max(0, exp - got)), cls: exp - got > 0 ? 'neg' : '' }]);
+  });
+  if (rrow.length) body.append(table(['Birim', 'Beklenen', 'Alınan', 'Kalan'], rrow)); else body.append(txt('div', 'Bu ay kira kaydı yok.', 'empty'));
+  renderChart();
   const undated = DRAWERS.reduce((a, k) => a + state.safe[k].logs.filter(l => !l.ts).length, 0);
   if (undated) body.append(txt('div', undated + ' eski kaydın tarihi okunamadığı için rapora girmedi.', 'muted'));
 }
@@ -339,6 +404,7 @@ function render() {
   if (activeTab === 'safe') renderSafe();
   if (activeTab === 'cari') renderCari();
   if (activeTab === 'debt') renderDebts();
+  if (activeTab === 'rent') renderRent();
   if (activeTab === 'report') renderReport();
 }
 
@@ -366,8 +432,8 @@ function editCashLog(id) {
   $('editCashAmount').value = l.amount; $('editCashNote').value = l.note || '';
   $('editCashDialog').dataset.id = id; $('editCashDialog').showModal();
 }
-function adjustCashLog(id, newAmount, remove) {
-  const d = state.safe[state.drawer], idx = d.logs.findIndex(x => x.id === id);
+function adjustCashLog(id, newAmount, remove, drawerKey, note) {
+  const d = state.safe[drawerKey || state.drawer], idx = d.logs.findIndex(x => x.id === id);
   if (idx < 0) return false;
   const l = d.logs[idx], asset = l.asset.toLowerCase();
   if (!CASH.includes(asset)) return false;
@@ -376,11 +442,11 @@ function adjustCashLog(id, newAmount, remove) {
   d[asset] = Math.max(0, num(d[asset]) + delta);
   d.logs.slice(0, idx).forEach(x => { if (x.asset === l.asset) x.after = num(x.after) + delta; }); // yeni kayıtlar başta
   if (remove) d.logs.splice(idx, 1);
-  else { l.amount = newAmount; l.note = $('editCashNote').value.trim() || 'Açıklama yok'; l.after = num(l.after) + delta; }
+  else { l.amount = newAmount; l.note = (note != null ? note : $('editCashNote').value.trim()) || 'Açıklama yok'; l.after = num(l.after) + delta; }
   save(); return true;
 }
 $('editCashForm').addEventListener('submit', e => { e.preventDefault(); const amount = Number($('editCashAmount').value); if (!positive(amount)) return alert('Pozitif tutar gir.'); if (adjustCashLog($('editCashDialog').dataset.id, amount, false)) $('editCashDialog').close(); });
-$('deleteCashLog').onclick = () => { if (!confirm('Bu kasa hareketini kalıcı olarak silmek istiyor musun? Bakiye buna göre düzeltilecek.')) return; if (adjustCashLog($('editCashDialog').dataset.id, 0, true)) $('editCashDialog').close(); };
+$('deleteCashLog').onclick = () => { if (withUndo('Kasa hareketi silindi', () => adjustCashLog($('editCashDialog').dataset.id, 0, true))) $('editCashDialog').close(); };
 
 /* ---------- 22 ayar ---------- */
 $('addGold').onclick = () => { $('goldForm').reset(); $('goldDialog').showModal(); };
@@ -393,10 +459,10 @@ $('goldForm').addEventListener('submit', e => {
 });
 function removeGold(id) {
   const d = state.safe[state.drawer], item = d.g22.find(x => x.id === id); if (!item) return;
-  if (!confirm('Bu altın kalemini kasadan çıkarmak istiyor musun?')) return;
+  withUndo(item.title + ' kasadan çıkarıldı', () => {
   d.g22 = d.g22.filter(x => x.id !== id);
   d.logs.unshift(Object.assign({ id: uid(), asset: '22 AYAR', type: 'out', amount: num(item.grams), unit: 'gr', after: g22Sum(d), note: item.title + ' çıkarıldı' }, stamp()));
-  save();
+  save(); });
 }
 function editGoldItem(id) { const item = state.safe[state.drawer].g22.find(x => x.id === id); if (!item) return; $('editGoldDialog').dataset.id = id; $('editGoldTitle').value = item.title; $('editGoldQty').value = item.qty; $('editGoldGrams').value = item.grams; $('editGoldDialog').showModal(); }
 $('editGoldForm').addEventListener('submit', e => {
@@ -434,12 +500,12 @@ function adjustCari(id, newAmount, remove) {
   save(); return true;
 }
 $('cariEditForm').addEventListener('submit', e => { e.preventDefault(); const a = Number($('cariEditAmount').value); if (!positive(a)) return alert('Pozitif tutar gir.'); if (adjustCari($('cariEditDialog').dataset.id, a, false)) $('cariEditDialog').close(); });
-$('cariDelete').onclick = () => { if (!confirm('Bu cari kaydını kalıcı olarak silmek istiyor musun? Bakiye buna göre düzeltilecek.')) return; if (adjustCari($('cariEditDialog').dataset.id, 0, true)) $('cariEditDialog').close(); };
+$('cariDelete').onclick = () => { if (withUndo('Cari kaydı silindi', () => adjustCari($('cariEditDialog').dataset.id, 0, true))) $('cariEditDialog').close(); };
 
 /* ---------- borçlar ---------- */
 $('debtFromSafe').onchange = () => $('debtDrawerWrap').hidden = !$('debtFromSafe').checked;
 $('payToSafe').onchange = () => $('payDrawerWrap').hidden = !$('payToSafe').checked;
-$('addDebt').onclick = () => { $('debtForm').reset(); $('debtDrawerWrap').hidden = true; renderLabels(); $('debtDrawer').value = state.drawer; $('debtDialog').showModal(); };
+$('addDebt').onclick = () => { $('debtForm').reset(); $('debtDrawerWrap').hidden = true; renderLabels(); $('debtDrawer').value = state.drawer; $('debtDate').value = toDateInput(Date.now()); $('debtDialog').showModal(); };
 $('debtForm').addEventListener('submit', e => {
   e.preventDefault(); const amount = Number($('debtAmount').value); if (!positive(amount)) return alert('Geçerli tutar gir.');
   const unit = $('debtCurrency').value, person = $('debtPerson').value.trim();
@@ -448,7 +514,8 @@ $('debtForm').addEventListener('submit', e => {
     if (amount > num(state.safe[k][c]) + 1e-9) return alert(drawerName(k) + ' kasasında yeterli ' + names[c] + ' yok.');
     addCash(k, c, 'out', amount, 'Borç verildi: ' + person);
   }
-  state.debts.unshift(Object.assign({ id: uid(), person, amount, unit, note: $('debtNote').value.trim(), closed: false, closedTs: 0, payments: [] }, stamp()));
+  const ts = fromDateInput($('debtDate').value) || Date.now();
+  state.debts.unshift({ id: uid(), person, amount, unit, note: $('debtNote').value.trim(), closed: false, closedTs: 0, payments: [], ts, date: fmtDate(ts), due: fromDateInput($('debtDue').value) });
   $('debtDialog').close(); save();
 });
 function openPay(id) {
@@ -456,7 +523,7 @@ function openPay(id) {
   $('payForm').reset(); $('payDrawerWrap').hidden = true; renderLabels(); $('payDrawer').value = state.drawer;
   $('payDialog').dataset.id = id; $('payTitle').textContent = 'Tahsilat · ' + d.person;
   $('payInfo').textContent = 'Toplam ' + fmt(d.amount) + ' ' + d.unit + ' · Kalan ' + fmt(debtLeft(d)) + ' ' + d.unit;
-  $('payAmount').value = debtLeft(d); $('payDialog').showModal();
+  $('payAmount').value = debtLeft(d); $('payDate').value = toDateInput(Date.now()); $('payDialog').showModal();
 }
 $('payForm').addEventListener('submit', e => {
   e.preventDefault(); const d = state.debts.find(x => x.id === $('payDialog').dataset.id); if (!d) return;
@@ -464,7 +531,8 @@ $('payForm').addEventListener('submit', e => {
   if (!positive(amount)) return alert('Geçerli tutar gir.');
   if (amount > left + 1e-9) return alert('Kalan borçtan (' + fmt(left) + ' ' + d.unit + ') fazla tahsilat girilemez.');
   const note = $('payNote').value.trim();
-  d.payments.push(Object.assign({ id: uid(), amount, note }, stamp()));
+  const pts = fromDateInput($('payDate').value) || Date.now();
+  d.payments.push({ id: uid(), amount, note, ts: pts, date: fmtDate(pts) });
   if ($('payToSafe').checked) addCash($('payDrawer').value, unitCur[d.unit], 'in', amount, 'Borç tahsilatı: ' + d.person);
   if (debtLeft(d) <= 1e-9) { d.closed = true; d.closedTs = Date.now(); }
   $('payDialog').close(); save();
@@ -473,14 +541,16 @@ $('payForm').addEventListener('submit', e => {
 function editDebt(id) {
   const d = state.debts.find(x => x.id === id); if (!d) return;
   $('debtEditDialog').dataset.id = id; $('debtEditPerson').value = d.person; $('debtEditAmount').value = d.amount; $('debtEditNote').value = d.note || '';
+  if (!$('debtEditDialog').open) { $('debtEditDate').value = toDateInput(d.ts); $('debtEditDue').value = toDateInput(d.due); }
   const host = $('debtEditPays'); host.replaceChildren();
   d.payments.forEach(p => {
     const row = txt('div', '', 'pay'); row.append(txt('span', (p.date || '') + ' · +' + fmt(p.amount) + ' ' + d.unit + (p.note ? ' · ' + p.note : '')));
     row.append(button('Sil', 'out small', () => {
-      if (!confirm('Bu tahsilat kaydı silinsin mi?')) return;
-      d.payments = d.payments.filter(x => x.id !== p.id);
-      if (debtLeft(d) > 1e-9) { d.closed = false; d.closedTs = 0; }
-      save(); editDebt(id);
+      withUndo('Tahsilat kaydı silindi', () => {
+        d.payments = d.payments.filter(x => x.id !== p.id);
+        if (debtLeft(d) > 1e-9) { d.closed = false; d.closedTs = 0; }
+        save(); });
+      editDebt(id);
     }));
     host.append(row);
   });
@@ -493,6 +563,8 @@ $('debtEditForm').addEventListener('submit', e => {
   if (!positive(amount) || !person) return alert('Kişi ve pozitif tutar gerekli.');
   if (amount + 1e-9 < debtPaid(d)) return alert('Toplam borç, ödenen tutardan (' + fmt(debtPaid(d)) + ' ' + d.unit + ') az olamaz.');
   d.person = person; d.amount = amount; d.note = $('debtEditNote').value.trim();
+  const nts = fromDateInput($('debtEditDate').value, d.ts); if (nts) { d.ts = nts; d.date = fmtDate(nts); }
+  d.due = fromDateInput($('debtEditDue').value);
   const shouldClose = debtLeft(d) <= 1e-9;
   if (shouldClose && !d.closed) { d.closed = true; d.closedTs = Date.now(); }
   if (!shouldClose) { d.closed = false; d.closedTs = 0; }
@@ -500,7 +572,7 @@ $('debtEditForm').addEventListener('submit', e => {
 });
 $('debtDelete').onclick = () => {
   const id = $('debtEditDialog').dataset.id; if (!confirm('Bu borç ve tahsilat geçmişi tamamen silinsin mi? Kasa hareketleri değişmez.')) return;
-  state.debts = state.debts.filter(x => x.id !== id); $('debtEditDialog').close(); save();
+  withUndo('Borç kaydı silindi', () => { state.debts = state.debts.filter(x => x.id !== id); save(); }); $('debtEditDialog').close();
 };
 
 /* ---------- kurlar ---------- */
@@ -560,14 +632,14 @@ $('ratesForm').addEventListener('submit', e => {
 /* ---------- ayarlar ---------- */
 function openSettings(intro) {
   const s = S(); $('settingsIntro').hidden = !intro;
-  $('sD1').value = s.drawerNames.d1; $('sD2').value = s.drawerNames.d2; $('sCari').value = s.cariName; $('sPerson').value = s.cariPerson; $('sDebt').value = s.debtTitle; $('sInit').value = s.initials;
+  renderLabels(); $('sExtra').value = s.extraTo; $('sD1').value = s.drawerNames.d1; $('sD2').value = s.drawerNames.d2; $('sCari').value = s.cariName; $('sPerson').value = s.cariPerson; $('sDebt').value = s.debtTitle; $('sInit').value = s.initials;
   $('settingsDialog').showModal();
 }
 $('settingsOpen').onclick = () => openSettings(false);
 $('settingsForm').addEventListener('submit', e => {
   e.preventDefault(); const s = S();
   s.drawerNames.d1 = $('sD1').value.trim(); s.drawerNames.d2 = $('sD2').value.trim(); s.cariName = $('sCari').value.trim(); s.cariPerson = $('sPerson').value.trim(); s.debtTitle = $('sDebt').value.trim(); s.initials = $('sInit').value.trim().toLocaleUpperCase('tr-TR');
-  s.named = true; $('settingsDialog').close(); save();
+  s.extraTo = $('sExtra').value; s.named = true; $('settingsDialog').close(); save();
 });
 
 /* ---------- yedek ---------- */
@@ -591,10 +663,187 @@ $('restoreBackup').onclick = async () => {
   } catch (e) { alert('Yedek okunamadı. Geçerli bir yedek dosyası veya kodu kullan.'); }
 };
 
+
+/* ---------- geri al ---------- */
+let undoSnap = null, undoTimer = null;
+function withUndo(label, fn) {
+  const snap = JSON.stringify(state), r = fn();
+  if (r === false) return false;
+  undoSnap = snap; $('toastText').textContent = label; $('toast').hidden = false;
+  clearTimeout(undoTimer); undoTimer = setTimeout(() => { $('toast').hidden = true; undoSnap = null; }, 8000);
+  return true;
+}
+$('toastUndo').onclick = () => {
+  if (!undoSnap) return; state = migrate(JSON.parse(undoSnap)); undoSnap = null; $('toast').hidden = true;
+  document.querySelectorAll('dialog[open]').forEach(d => d.close()); save();
+};
+
+/* ---------- döviz bozdurma ---------- */
+const exUnit = { usd: '$', eur: '€', try: '₺', g24: 'gr' };
+function exRate(c) { const r = state.rates; return c === 'try' ? 1 : c === 'g24' ? r.g24 : r[c]; }
+function exSuggest() {
+  const f = $('exFrom').value, t = $('exTo').value, a = num($('exAmount').value), d = state.safe[state.drawer];
+  $('exInfo').textContent = drawerName(state.drawer) + ' kasasında: ' + fmt(d[f]) + ' ' + exUnit[f];
+  const rf = exRate(f), rt = exRate(t);
+  if (a > 0 && rf && rt && f !== t && !$('exGot').dataset.touched) $('exGot').value = Math.round(a * rf / rt * 100) / 100;
+  const g = num($('exGot').value);
+  $('exRate').textContent = (a > 0 && g > 0 && f !== t) ? 'Uygulanan kur: 1 ' + exUnit[f] + ' = ' + fmt(g / a, 4) + ' ' + exUnit[t] : (rf && rt ? '' : 'Kur bilgisi yok, alınan miktarı elle yazın.');
+}
+$('exchangeOpen').onclick = () => { $('exchangeForm').reset(); delete $('exGot').dataset.touched; exSuggest(); $('exchangeDialog').showModal(); };
+['exFrom', 'exTo', 'exAmount'].forEach(id => $(id).addEventListener('input', exSuggest));
+$('exGot').addEventListener('input', () => { $('exGot').dataset.touched = '1'; exSuggest(); });
+$('exchangeForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const f = $('exFrom').value, t = $('exTo').value, a = Number($('exAmount').value), g = Number($('exGot').value), d = state.safe[state.drawer];
+  if (f === t) return alert('Verilen ve alınan aynı olamaz.');
+  if (!positive(a) || !positive(g)) return alert('Miktarları gir.');
+  if (a > num(d[f]) + 1e-9) return alert('Kasada yeterli ' + names[f] + ' yok.');
+  const note = 'Bozdurma: ' + fmt(a) + ' ' + exUnit[f] + ' → ' + fmt(g) + ' ' + exUnit[t] + ($('exNote').value.trim() ? ' · ' + $('exNote').value.trim() : '');
+  addCash(state.drawer, f, 'out', a, note); addCash(state.drawer, t, 'in', g, note);
+  $('exchangeDialog').close(); save();
+});
+
+/* ---------- kiracılar ---------- */
+function tenantDue(t, mk) { return t.active && t.start <= mk; }
+function tenantStatus(t, mk) {
+  if (t.pays[mk]) return 'ok';
+  const cur = monthKey(Date.now());
+  if (mk < cur) return 'late';
+  if (mk === cur && new Date().getDate() > t.day) return 'late';
+  return 'wait';
+}
+function rentMonths() {
+  const now = new Date(), out = [];
+  for (let i = -1; i < 12; i++) out.push(monthKey(new Date(now.getFullYear(), now.getMonth() - i, 1).getTime()));
+  return out;
+}
+function renderRent() {
+  const sel = $('rentMonth'), cur = sel.value, months = rentMonths();
+  sel.replaceChildren(...months.map(k => { const o = txt('option', monthName(k)); o.value = k; return o; }));
+  sel.value = months.includes(cur) ? cur : monthKey(Date.now());
+  const mk = sel.value, active = state.rent.tenants.filter(t => t.active), old = state.rent.tenants.filter(t => !t.active);
+  const sumHost = $('rentSummary'); sumHost.replaceChildren();
+  ['₺', '$', '€'].forEach(u => {
+    const ts = active.filter(t => t.cur === u && tenantDue(t, mk)); if (!ts.length) return;
+    const exp = ts.reduce((a, t) => a + t.amount, 0), got = ts.reduce((a, t) => a + (t.pays[mk] ? num(t.pays[mk].amount) : 0), 0);
+    sumHost.append(tline(u === '₺' ? 'TL' : u === '$' ? 'Dolar' : 'Euro', 'Beklenen ' + fmt(exp) + ' ' + u, 'Alınan ' + fmt(got) + ' · Kalan ' + fmt(Math.max(0, exp - got))));
+  });
+  const lateN = active.filter(t => tenantDue(t, mk) && tenantStatus(t, mk) === 'late').length;
+  if (lateN) { const w = txt('div', lateN + ' kiracının bu ay kirası gecikti.', 'warning'); w.style.marginTop = '6px'; sumHost.append(w); }
+  if (!active.length) sumHost.append(txt('div', 'Henüz kiracı eklenmedi. "+ Kiracı Ekle" ile başlayın.', 'empty'));
+  const list = $('rentList'); list.replaceChildren();
+  [...new Set(active.map(t => t.prop))].sort((a, b) => a.localeCompare(b, 'tr')).forEach(prop => {
+    const card = txt('div', '', 'card'); card.append(txt('div', prop, 'label')); card.lastChild.style.color = 'var(--gold)';
+    active.filter(t => t.prop === prop).sort((a, b) => a.unitLabel.localeCompare(b.unitLabel, 'tr')).forEach(t => {
+      const el = txt('div', '', 'item'), top = txt('div', '', 'row'), left = txt('div', '');
+      left.append(txt('strong', t.name + (t.unitLabel ? ' · ' + t.unitLabel : '')), txt('div', fmt(t.amount) + ' ' + t.cur + ' / ay · her ayın ' + t.day + "'i" + (t.note ? ' · ' + t.note : ''), 'muted'));
+      const btns = txt('div', '', 'row'); btns.style.flexDirection = 'column'; btns.style.alignItems = 'stretch'; btns.style.gap = '6px';
+      if (!tenantDue(t, mk)) left.append(txt('span', 'Bu ay kira başlamamış', 'badge wait'));
+      else {
+        const st = tenantStatus(t, mk), p = t.pays[mk];
+        const badge = txt('span', st === 'ok' ? 'Ödendi · ' + fmtDay(p.ts) + (num(p.amount) !== t.amount ? ' · ' + fmt(p.amount) + ' ' + t.cur : '') : st === 'late' ? 'Gecikti' : 'Bekleniyor', 'badge ' + st);
+        badge.style.marginTop = '6px'; left.append(badge);
+        if (st === 'ok') btns.append(button('Geri al', 'small', () => unpayRent(t.id, mk)));
+        else btns.append(button('Ödendi', 'in small', () => openRentPay(t.id, mk)));
+      }
+      btns.append(button('Düzenle', 'small', () => openTenant(t.id)));
+      top.append(left, btns); el.append(top); card.append(el);
+    });
+    list.append(card);
+  });
+  $('rentOldCard').hidden = !old.length; $('rentOldSummary').textContent = 'Eski kiracılar (' + old.length + ')';
+  $('rentOld').replaceChildren(...old.map(t => { const el = txt('div', '', 'item row'), l = txt('div', ''); l.append(txt('strong', t.name), txt('div', t.prop + (t.unitLabel ? ' · ' + t.unitLabel : '') + ' · ' + fmt(t.amount) + ' ' + t.cur, 'muted')); el.append(l, button('Düzenle', 'small', () => openTenant(t.id))); return el; }));
+  $('propList').replaceChildren(...[...new Set(state.rent.tenants.map(t => t.prop))].map(p => { const o = document.createElement('option'); o.value = p; return o; }));
+}
+$('rentMonth').addEventListener('change', renderRent);
+function openTenant(id) {
+  const t = id ? state.rent.tenants.find(x => x.id === id) : null;
+  $('tenantForm').reset(); $('tenantDialog').dataset.id = id || '';
+  $('tenantTitle').textContent = t ? 'Kiracıyı düzenle' : 'Yeni kiracı';
+  $('tenantDelete').hidden = !t; $('tActiveWrap').hidden = !t;
+  $('tName').value = t ? t.name : ''; $('tProp').value = t ? t.prop : ''; $('tUnit').value = t ? t.unitLabel : '';
+  $('tAmount').value = t ? t.amount : ''; $('tCur').value = t ? t.cur : '₺'; $('tDay').value = t ? t.day : 5;
+  $('tStart').value = t ? t.start : monthKey(Date.now()); $('tNote').value = t ? t.note : ''; $('tActive').checked = t ? t.active : true;
+  $('tenantDialog').showModal();
+}
+$('addTenant').onclick = () => openTenant(null);
+$('tenantForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const amount = Number($('tAmount').value), day = Math.min(31, Math.max(1, Math.round(num($('tDay').value) || 1)));
+  if (!positive(amount)) return alert('Kira tutarını gir.');
+  const data = { name: $('tName').value.trim(), prop: $('tProp').value.trim() || 'Mülk', unitLabel: $('tUnit').value.trim(), amount, cur: $('tCur').value, day, start: $('tStart').value || monthKey(Date.now()), note: $('tNote').value.trim(), active: $('tActive').checked };
+  const id = $('tenantDialog').dataset.id, t = id && state.rent.tenants.find(x => x.id === id);
+  if (t) Object.assign(t, data); else state.rent.tenants.push(Object.assign({ id: uid(), pays: {} }, data, { active: true }));
+  $('tenantDialog').close(); save();
+});
+$('tenantDelete').onclick = () => {
+  const id = $('tenantDialog').dataset.id; if (!confirm('Bu kiracı ve kira geçmişi silinsin mi? (Taşındıysa silmek yerine "hâlâ oturuyor" işaretini kaldırabilirsiniz.)')) return;
+  withUndo('Kiracı silindi', () => { state.rent.tenants = state.rent.tenants.filter(x => x.id !== id); save(); }); $('tenantDialog').close();
+};
+$('rpToSafe').onchange = () => $('rpDrawerWrap').hidden = !$('rpToSafe').checked;
+function openRentPay(id, mk) {
+  const t = state.rent.tenants.find(x => x.id === id); if (!t) return;
+  $('rentPayForm').reset(); $('rpDrawerWrap').hidden = true; renderLabels(); $('rpDrawer').value = state.drawer;
+  $('rentPayDialog').dataset.id = id; $('rentPayDialog').dataset.mk = mk;
+  $('rentPayTitle').textContent = t.name + ' · ' + monthName(mk) + ' kirası';
+  $('rpAmount').value = t.amount;
+  const now = Date.now(); $('rpDate').value = toDateInput(monthKey(now) === mk ? now : new Date(+mk.slice(0, 4), +mk.slice(5) - 1, Math.min(t.day, 28), 12).getTime());
+  $('rentPayDialog').showModal();
+}
+$('rentPayForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const t = state.rent.tenants.find(x => x.id === $('rentPayDialog').dataset.id), mk = $('rentPayDialog').dataset.mk; if (!t) return;
+  const amount = Number($('rpAmount').value); if (!positive(amount)) return alert('Tutarı gir.');
+  const ts = fromDateInput($('rpDate').value) || Date.now(), pay = { ts, amount, drawer: '', logId: '' };
+  if ($('rpToSafe').checked) {
+    const k = $('rpDrawer').value; addCash(k, unitCur[t.cur], 'in', amount, 'Kira: ' + t.name + ' · ' + monthName(mk));
+    pay.drawer = k; pay.logId = state.safe[k].logs[0].id;
+  }
+  t.pays[mk] = pay; $('rentPayDialog').close(); save();
+});
+function unpayRent(id, mk) {
+  const t = state.rent.tenants.find(x => x.id === id); if (!t || !t.pays[mk]) return;
+  const p = t.pays[mk];
+  withUndo(t.name + ' · ' + monthName(mk) + ' ödemesi geri alındı', () => {
+    if (p.drawer && p.logId && state.safe[p.drawer] && state.safe[p.drawer].logs.some(l => l.id === p.logId)) {
+      if (adjustCashLog(p.logId, 0, true, p.drawer, '') === false) return false;
+    }
+    delete t.pays[mk]; save();
+  });
+}
+
+/* ---------- varlık grafiği ---------- */
+function shortTl(x) { const a = Math.abs(x); return a >= 1e6 ? fmt(x / 1e6, 2) + ' Mn' : a >= 1e3 ? fmt(x / 1e3, 0) + ' bin' : fmt(x, 0); }
+function renderChart() {
+  const host = $('chartBody'); host.replaceChildren();
+  let pts = state.history.slice();
+  if (pts.length && pts.length > 60) { const byM = {}; pts.forEach(p => byM[p.d.slice(0, 7)] = p); pts = Object.values(byM); }
+  if (pts.length < 2) { host.append(txt('div', 'Grafik, uygulamayı açtığınız her gün kendiliğinden bir kayıt ekler. ' + (pts.length ? 'İlk kayıt alındı (' + pts[0].d.split('-').reverse().join('.') + ' · ≈ ' + tl(pts[0].all) + '). ' : '') + 'Birkaç gün sonra çizgi oluşmaya başlar.', 'empty')); return; }
+  const W = 600, H = 230, L = 62, R = 12, T = 12, B = 30;
+  const top = Math.max(...pts.map(p => p.all));
+  // Çok küçük kalan çizgiler grafiği ezmesin diye yalnızca toplamın %5'inden büyük olanlar çizilir
+  const series = [{ k: 'all', c: '#f59e0b', n: 'Genel toplam' }, { k: 'd1', c: '#34d399', n: drawerName('d1') }, { k: 'd2', c: '#60a5fa', n: drawerName('d2') }]
+    .filter(s => s.k === 'all' || Math.max(...pts.map(p => p[s.k])) > top * 0.05)
+    .filter(s => s.k === 'all' || pts.some(p => Math.abs(p[s.k] - p.all) > top * 0.01));
+  const vals = pts.flatMap(p => series.map(s => p[s.k])); let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (hi === lo) { hi += 1; lo = Math.max(0, lo - 1); } const pad2 = (hi - lo) * 0.08; hi += pad2; lo = Math.max(0, lo - pad2);
+  const x = i => L + (W - L - R) * (i / (pts.length - 1)), y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg'); svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+  const el = (tag, at, text) => { const e = document.createElementNS(ns, tag); for (const k in at) e.setAttribute(k, at[k]); if (text != null) e.textContent = text; svg.append(e); return e; };
+  for (let i = 0; i <= 3; i++) { const v = lo + (hi - lo) * i / 3, yy = y(v); el('line', { x1: L, x2: W - R, y1: yy, y2: yy, stroke: '#263147', 'stroke-width': 1 }); el('text', { x: L - 8, y: yy + 4, 'text-anchor': 'end', fill: '#94a3b8', 'font-size': 12 }, shortTl(v)); }
+  const lab = p => { const [yy, mm, dd] = p.d.split('-'); return pts.length > 60 || state.history.length > 60 ? mm + '.' + yy.slice(2) : dd + '.' + mm; };
+  [0, Math.floor((pts.length - 1) / 2), pts.length - 1].forEach(i => el('text', { x: x(i), y: H - 8, 'text-anchor': i === 0 ? 'start' : i === pts.length - 1 ? 'end' : 'middle', fill: '#94a3b8', 'font-size': 12 }, lab(pts[i])));
+  series.forEach(s => { el('polyline', { points: pts.map((p, i) => x(i) + ',' + y(p[s.k])).join(' '), fill: 'none', stroke: s.c, 'stroke-width': s.k === 'all' ? 3 : 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }); const i = pts.length - 1; el('circle', { cx: x(i), cy: y(pts[i][s.k]), r: 4, fill: s.c }); });
+  host.append(svg);
+  const lg = txt('div', '', 'legend'); series.forEach(s => { const it = txt('span', s.n); const dot = document.createElement('i'); dot.style.background = s.c; it.prepend(dot); lg.append(it); }); host.append(lg);
+  const first = pts[0].all, last = pts[pts.length - 1].all, ch = last - first;
+  host.append(txt('div', 'Dönem değişimi: ' + (ch >= 0 ? '+' : '−') + tl(Math.abs(ch)) + (first ? ' (' + (ch >= 0 ? '+' : '−') + fmt(Math.abs(ch / first * 100), 1) + '%)' : '') + ' · Kur değişimleri de etkiler.', 'muted'));
+}
+
 /* ---------- gezinme ---------- */
 document.querySelectorAll('[data-drawer]').forEach(b => b.onclick = () => { state.drawer = b.dataset.drawer; save(); });
 document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => {
-  activeTab = b.dataset.tab; ['safe', 'cari', 'debt', 'report'].forEach(t => $(t + 'Tab').hidden = t !== activeTab);
+  activeTab = b.dataset.tab; ['safe', 'cari', 'debt', 'rent', 'report'].forEach(t => $(t + 'Tab').hidden = t !== activeTab);
   document.querySelectorAll('[data-tab]').forEach(n => n.classList.toggle('active', n.dataset.tab === activeTab)); render(); window.scrollTo(0, 0);
 });
 document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => $(b.dataset.close).close());
