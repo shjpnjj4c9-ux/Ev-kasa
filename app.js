@@ -16,11 +16,15 @@ if (!document.getElementById('reportTab')) {
 /* Ev Kasa & Cari — sürüm 2
    Veriler yalnızca bu cihazda (localStorage) saklanır. Kişi ve firma isimleri
    koda yazılmaz; kullanıcı Ayarlar'dan girer. */
-const APP_VERSION = 4;
+const APP_VERSION = 5;
 const KEY = 'ev_kasa_data_v2';
-const LEGACY_KEYS = [atob('c2FiYW5fZGVuaXpfa2FzYV92MQ==')]; // 1. sürümün kayıt anahtarı
 const DRAWERS = ['d1', 'd2'];
-const [OLD1, OLD2, OLDC] = JSON.parse(atob('WyJzYWJhbiIsImJhYmFtIiwibWlyYW4iXQ==')); // 1. sürümdeki alan adları (eski yedekler için)
+/* 1. sürümdeki kayıt anahtarı ve alan adları koda açık yazılmaz; yalnızca geri
+   çevrilemeyen özetleri (hash) tutulur. Eski veri ve eski yedekler yine tanınır. */
+const nameHash = s => { let x = 0x811c9dc5; for (const c of String(s)) { x ^= c.codePointAt(0); x = Math.imul(x, 0x01000193) >>> 0; } return x.toString(36); };
+const LEGACY_STORE = '1ukqbi2', LEGACY = { d1: '1wjshbe', d2: '1ooyad0', cari: '1883tzs' };
+const legacyField = (obj, h) => (obj && typeof obj === 'object') ? Object.keys(obj).find(k => nameHash(k) === h) : undefined;
+const legacyGet = (obj, h) => { const k = legacyField(obj, h); return k === undefined ? undefined : obj[k]; };
 const CASH = ['usd', 'eur', 'try', 'g24'];
 const CUR = ['usd', 'eur', 'try'];
 const units = { usd: '$', eur: '€', try: '₺', g24: 'gr' };
@@ -76,33 +80,35 @@ function fixDebt(d) {
     id: d.id || uid(), person: String(d.person || 'Belirtilmedi'), amount: num(d.amount),
     unit: ['$', '€', '₺'].includes(d.unit) ? d.unit : '₺', date: d.date || (ts ? fmtDate(ts) : ''), ts,
     note: String(d.note || ''), closed: !!d.closed, closedTs: num(d.closedTs), due: num(d.due),
-    payments: Array.isArray(d.payments) ? d.payments.map(p => ({ id: p.id || uid(), ts: num(p.ts) || parseTr(p.date), date: p.date || '', amount: num(p.amount), note: String(p.note || '') })) : []
+    drawer: DRAWERS.includes(d.drawer) ? d.drawer : '', logId: String(d.logId || ''), // kasadan düşüldüyse bağlı kasa kaydı
+    payments: Array.isArray(d.payments) ? d.payments.map(p => ({ id: p.id || uid(), ts: num(p.ts) || parseTr(p.date), date: p.date || '', amount: num(p.amount), note: String(p.note || ''), drawer: DRAWERS.includes(p.drawer) ? p.drawer : '', logId: String(p.logId || '') })) : []
   };
 }
 function looksValid(s) {
   if (!s || typeof s !== 'object' || !s.safe || typeof s.safe !== 'object') return false;
-  const a = s.safe.d1 || s.safe[OLD1], b = s.safe.d2 || s.safe[OLD2];
+  const a = s.safe.d1 || legacyGet(s.safe, LEGACY.d1), b = s.safe.d2 || legacyGet(s.safe, LEGACY.d2);
   return [a, b].every(d => d && typeof d === 'object' && Array.isArray(d.logs) && Array.isArray(d.g22));
 }
 // Eski (1. sürüm) ve yeni veriyi aynı biçime çevirir. Hiçbir kaydı silmez.
 function migrate(s) {
   if (!looksValid(s)) throw new Error('Kayıt biçimi tanınmadı');
   const out = emptyState();
-  const src = { d1: s.safe.d1 || s.safe[OLD1], d2: s.safe.d2 || s.safe[OLD2] };
+  const src = { d1: s.safe.d1 || legacyGet(s.safe, LEGACY.d1), d2: s.safe.d2 || legacyGet(s.safe, LEGACY.d2) };
   DRAWERS.forEach(k => {
     const from = src[k], d = out.safe[k];
     CASH.forEach(c => d[c] = num(from[c]));
     d.g22 = from.g22.map(g => ({ id: g.id || uid(), title: String(g.title || 'Altın'), qty: String(g.qty || '1 Adet'), grams: num(g.grams) }));
     d.logs = from.logs.map(fixLog);
   });
-  const dr = s.drawer === OLD1 ? 'd1' : s.drawer === OLD2 ? 'd2' : s.drawer;
+  const dh = s.drawer != null ? nameHash(s.drawer) : '';
+  const dr = dh === LEGACY.d1 ? 'd1' : dh === LEGACY.d2 ? 'd2' : s.drawer;
   out.drawer = DRAWERS.includes(dr) ? dr : 'd1';
-  const cari = s.cari || s[OLDC] || {};
+  const cari = s.cari || legacyGet(s, LEGACY.cari) || {};
   CUR.forEach(c => out.cari[c] = num(cari[c]));
   out.cari.logs = Array.isArray(cari.logs) ? cari.logs.map(fixLog) : [];
   out.debts = Array.isArray(s.debts) ? s.debts.map(fixDebt) : [];
   const ten = s.rent && Array.isArray(s.rent.tenants) ? s.rent.tenants : [];
-  out.rent.tenants = ten.map(t => ({ id: t.id || uid(), name: String(t.name || 'Kiracı'), prop: String(t.prop || 'Mülk'), unitLabel: String(t.unitLabel || ''), amount: num(t.amount), cur: ['$', '€', '₺'].includes(t.cur) ? t.cur : '₺', day: Math.min(31, Math.max(1, num(t.day) || 1)), start: /^\d{4}-\d{2}$/.test(t.start) ? t.start : monthKey(Date.now()), active: t.active !== false, note: String(t.note || ''), pays: (t.pays && typeof t.pays === 'object') ? t.pays : {} }));
+  out.rent.tenants = ten.map(t => ({ id: t.id || uid(), name: String(t.name || 'Kiracı'), prop: String(t.prop || 'Mülk'), unitLabel: String(t.unitLabel || ''), amount: num(t.amount), cur: ['$', '€', '₺'].includes(t.cur) ? t.cur : '₺', day: Math.min(31, Math.max(1, num(t.day) || 1)), start: /^\d{4}-\d{2}$/.test(t.start) ? t.start : monthKey(Date.now()), active: t.active !== false, end: /^\d{4}-\d{2}$/.test(t.end) ? t.end : '', note: String(t.note || ''), pays: (t.pays && typeof t.pays === 'object') ? t.pays : {} }));
   out.history = Array.isArray(s.history) ? s.history.filter(h => h && /^\d{4}-\d{2}-\d{2}$/.test(h.d)).map(h => ({ d: h.d, d1: num(h.d1), d2: num(h.d2), all: num(h.all) })) : [];
   if (s.rates && typeof s.rates === 'object') ['usd', 'eur', 'g24', 'g22', 'updated'].forEach(k => out.rates[k] = num(s.rates[k]));
   if (s.rates && s.rates.source) out.rates.source = String(s.rates.source);
@@ -121,7 +127,7 @@ let loadFailed = false;
 (function load() {
   try {
     let raw = localStorage.getItem(KEY), legacy = null;
-    if (!raw) for (const k of LEGACY_KEYS) { const r = localStorage.getItem(k); if (r) { raw = r; legacy = k; break; } }
+    if (!raw) for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && nameHash(k) === LEGACY_STORE) { const r = localStorage.getItem(k); if (r) { raw = r; legacy = k; break; } } }
     if (!raw) return;
     state = migrate(JSON.parse(raw));
     if (legacy) {
@@ -389,7 +395,7 @@ function renderReport() {
   const rrow = [];
   ['₺', '$', '€'].forEach(u => {
     const ts = state.rent.tenants.filter(t => t.cur === u);
-    const exp = ts.filter(t => tenantDue(t, mk)).reduce((a, t) => a + t.amount, 0), got = ts.reduce((a, t) => a + (t.pays[mk] ? num(t.pays[mk].amount) : 0), 0);
+    const exp = ts.filter(t => tenantLived(t, mk)).reduce((a, t) => a + t.amount, 0), got = ts.reduce((a, t) => a + (t.pays[mk] ? num(t.pays[mk].amount) : 0), 0);
     if (exp || got) rrow.push([u, fmt(exp), { t: fmt(got), cls: 'pos' }, { t: fmt(Math.max(0, exp - got)), cls: exp - got > 0 ? 'neg' : '' }]);
   });
   if (rrow.length) body.append(table(['Birim', 'Beklenen', 'Alınan', 'Kalan'], rrow)); else body.append(txt('div', 'Bu ay kira kaydı yok.', 'empty'));
@@ -413,10 +419,11 @@ let active = { asset: 'usd', type: 'in' };
 function openTx(asset, type) { active = { asset, type }; $('txTitle').textContent = (type === 'out' ? 'Kasadan çıkış: ' : 'Kasaya ekle: ') + names[asset]; $('txForm').reset(); preview(); $('transaction').showModal(); }
 function preview() { const old = num(state.safe[state.drawer][active.asset]), v = num($('txAmount').value); $('txPreview').textContent = 'Kasada: ' + fmt(old) + ' ' + units[active.asset] + ' → Kalacak: ' + fmt(old + (active.type === 'out' ? -v : v)) + ' ' + units[active.asset]; }
 $('txAmount').addEventListener('input', preview);
-function addCash(drawerKey, asset, type, amount, note) {
+function addCash(drawerKey, asset, type, amount, note, extra) {
   const d = state.safe[drawerKey];
   d[asset] = num(d[asset]) + (type === 'in' ? amount : -amount);
-  d.logs.unshift(Object.assign({ id: uid(), asset: asset.toUpperCase(), type, amount, unit: units[asset], after: d[asset], note }, stamp()));
+  const log = Object.assign({ id: uid(), asset: asset.toUpperCase(), type, amount, unit: units[asset], after: d[asset], note }, stamp(), extra || {});
+  d.logs.unshift(log); return log;
 }
 $('txForm').addEventListener('submit', e => {
   e.preventDefault(); const amount = Number($('txAmount').value), d = state.safe[state.drawer];
@@ -432,21 +439,49 @@ function editCashLog(id) {
   $('editCashAmount').value = l.amount; $('editCashNote').value = l.note || '';
   $('editCashDialog').dataset.id = id; $('editCashDialog').showModal();
 }
-function adjustCashLog(id, newAmount, remove, drawerKey, note) {
-  const d = state.safe[drawerKey || state.drawer], idx = d.logs.findIndex(x => x.id === id);
+function adjustCashLog(id, newAmount, remove, drawerKey, note, noSave) {
+  const d = state.safe[drawerKey || state.drawer]; if (!d) return false;
+  const idx = d.logs.findIndex(x => x.id === id);
   if (idx < 0) return false;
-  const l = d.logs[idx], asset = l.asset.toLowerCase();
+  const l = d.logs[idx], asset = String(l.asset || '').toLowerCase();
   if (!CASH.includes(asset)) return false;
   const sign = l.type === 'out' ? -1 : 1, delta = (remove ? 0 : sign * newAmount) - sign * num(l.amount);
-  if (num(d[asset]) + delta < -1e-7) { alert('Bu değişiklik kasa bakiyesini eksiye düşürüyor.'); return false; }
+  const newer = d.logs.slice(0, idx).filter(x => x.asset === l.asset); // yeni kayıtlar başta
+  // Hem son bakiye hem de sonraki kayıtların "Kalan" değerleri eksiye düşmemeli
+  if (num(d[asset]) + delta < -1e-7 || (delta < 0 && newer.some(x => num(x.after) + delta < -1e-7)) || (!remove && num(l.after) + delta < -1e-7)) {
+    alert('Bu değişiklik kasa bakiyesini (o tarihte veya bugün) eksiye düşürüyor.'); return false;
+  }
   d[asset] = Math.max(0, num(d[asset]) + delta);
-  d.logs.slice(0, idx).forEach(x => { if (x.asset === l.asset) x.after = num(x.after) + delta; }); // yeni kayıtlar başta
+  newer.forEach(x => { x.after = num(x.after) + delta; });
   if (remove) d.logs.splice(idx, 1);
   else { l.amount = newAmount; l.note = (note != null ? note : $('editCashNote').value.trim()) || 'Açıklama yok'; l.after = num(l.after) + delta; }
-  save(); return true;
+  if (!noSave) save();
+  return true;
+}
+// Birden çok değişikliği tek seferde yapar: biri olmazsa hiçbiri olmaz, veri yarım kalmaz.
+function atomic(fn) {
+  const snap = JSON.stringify(state);
+  let ok = false;
+  try { ok = fn() !== false; } catch (e) { ok = false; }
+  if (!ok) { state = migrate(JSON.parse(snap)); render(); return false; }
+  return save();
+}
+// Bir kasa kaydını, varsa bozdurma eşiyle birlikte siler (kaydetmez).
+function removeCashWithPair(drawerKey, id) {
+  const d = state.safe[drawerKey], l = d && d.logs.find(x => x.id === id); if (!l) return false;
+  const mate = l.pair ? d.logs.find(x => x.pair === l.pair && x.id !== l.id) : null;
+  if (adjustCashLog(id, 0, true, drawerKey, '', true) === false) return false;
+  if (mate && adjustCashLog(mate.id, 0, true, drawerKey, '', true) === false) return false;
+  return true;
 }
 $('editCashForm').addEventListener('submit', e => { e.preventDefault(); const amount = Number($('editCashAmount').value); if (!positive(amount)) return alert('Pozitif tutar gir.'); if (adjustCashLog($('editCashDialog').dataset.id, amount, false)) $('editCashDialog').close(); });
-$('deleteCashLog').onclick = () => { if (withUndo('Kasa hareketi silindi', () => adjustCashLog($('editCashDialog').dataset.id, 0, true))) $('editCashDialog').close(); };
+$('deleteCashLog').onclick = () => {
+  const id = $('editCashDialog').dataset.id, l = state.safe[state.drawer].logs.find(x => x.id === id); if (!l) return;
+  if (l.pair && !confirm('Bu bir döviz bozdurma kaydı. Verilen ve alınan iki kayıt birlikte silinecek. Devam edilsin mi?')) return;
+  if (withUndo(l.pair ? 'Bozdurma işlemi (iki kayıt) silindi' : 'Kasa hareketi silindi', () => atomic(() => removeCashWithPair(state.drawer, id)))) $('editCashDialog').close();
+};
+
+const hasCashLog = (k, id) => !!(k && id && state.safe[k] && state.safe[k].logs.some(l => l.id === id));
 
 /* ---------- 22 ayar ---------- */
 $('addGold').onclick = () => { $('goldForm').reset(); $('goldDialog').showModal(); };
@@ -509,13 +544,14 @@ $('addDebt').onclick = () => { $('debtForm').reset(); $('debtDrawerWrap').hidden
 $('debtForm').addEventListener('submit', e => {
   e.preventDefault(); const amount = Number($('debtAmount').value); if (!positive(amount)) return alert('Geçerli tutar gir.');
   const unit = $('debtCurrency').value, person = $('debtPerson').value.trim();
+  let drawer = '', logId = '';
   if ($('debtFromSafe').checked) {
     const k = $('debtDrawer').value, c = unitCur[unit];
     if (amount > num(state.safe[k][c]) + 1e-9) return alert(drawerName(k) + ' kasasında yeterli ' + names[c] + ' yok.');
-    addCash(k, c, 'out', amount, 'Borç verildi: ' + person);
+    drawer = k; logId = addCash(k, c, 'out', amount, 'Borç verildi: ' + person).id;
   }
   const ts = fromDateInput($('debtDate').value) || Date.now();
-  state.debts.unshift({ id: uid(), person, amount, unit, note: $('debtNote').value.trim(), closed: false, closedTs: 0, payments: [], ts, date: fmtDate(ts), due: fromDateInput($('debtDue').value) });
+  state.debts.unshift({ id: uid(), person, amount, unit, note: $('debtNote').value.trim(), closed: false, closedTs: 0, payments: [], ts, date: fmtDate(ts), due: fromDateInput($('debtDue').value), drawer, logId });
   $('debtDialog').close(); save();
 });
 function openPay(id) {
@@ -532,8 +568,9 @@ $('payForm').addEventListener('submit', e => {
   if (amount > left + 1e-9) return alert('Kalan borçtan (' + fmt(left) + ' ' + d.unit + ') fazla tahsilat girilemez.');
   const note = $('payNote').value.trim();
   const pts = fromDateInput($('payDate').value) || Date.now();
-  d.payments.push({ id: uid(), amount, note, ts: pts, date: fmtDate(pts) });
-  if ($('payToSafe').checked) addCash($('payDrawer').value, unitCur[d.unit], 'in', amount, 'Borç tahsilatı: ' + d.person);
+  const pay = { id: uid(), amount, note, ts: pts, date: fmtDate(pts), drawer: '', logId: '' };
+  if ($('payToSafe').checked) { pay.drawer = $('payDrawer').value; pay.logId = addCash(pay.drawer, unitCur[d.unit], 'in', amount, 'Borç tahsilatı: ' + d.person).id; }
+  d.payments.push(pay);
   if (debtLeft(d) <= 1e-9) { d.closed = true; d.closedTs = Date.now(); }
   $('payDialog').close(); save();
   if (d.closed) alert(d.person + ' borcunu tamamen ödedi. Kayıt "Kapanan borçlar" bölümüne taşındı.');
@@ -546,10 +583,12 @@ function editDebt(id) {
   d.payments.forEach(p => {
     const row = txt('div', '', 'pay'); row.append(txt('span', (p.date || '') + ' · +' + fmt(p.amount) + ' ' + d.unit + (p.note ? ' · ' + p.note : '')));
     row.append(button('Sil', 'out small', () => {
-      withUndo('Tahsilat kaydı silindi', () => {
+      const linked = hasCashLog(p.drawer, p.logId);
+      withUndo(linked ? 'Tahsilat ve kasaya eklenen tutar silindi' : 'Tahsilat kaydı silindi', () => atomic(() => {
+        if (linked && adjustCashLog(p.logId, 0, true, p.drawer, '', true) === false) return false;
         d.payments = d.payments.filter(x => x.id !== p.id);
         if (debtLeft(d) > 1e-9) { d.closed = false; d.closedTs = 0; }
-        save(); });
+      }));
       editDebt(id);
     }));
     host.append(row);
@@ -571,8 +610,15 @@ $('debtEditForm').addEventListener('submit', e => {
   $('debtEditDialog').close(); save();
 });
 $('debtDelete').onclick = () => {
-  const id = $('debtEditDialog').dataset.id; if (!confirm('Bu borç ve tahsilat geçmişi tamamen silinsin mi? Kasa hareketleri değişmez.')) return;
-  withUndo('Borç kaydı silindi', () => { state.debts = state.debts.filter(x => x.id !== id); save(); }); $('debtEditDialog').close();
+  const id = $('debtEditDialog').dataset.id, d = state.debts.find(x => x.id === id); if (!d) return;
+  if (!confirm('Bu borç ve tahsilat geçmişi tamamen silinsin mi?')) return;
+  const links = [[d.drawer, d.logId], ...d.payments.map(p => [p.drawer, p.logId])].filter(([k, l]) => hasCashLog(k, l));
+  const undoCash = links.length > 0 && confirm('Bu borçla bağlantılı ' + links.length + ' kasa hareketi var (kasadan düşülen / kasaya eklenen). Bunlar da silinip kasa eski haline döndürülsün mü?\n\nTamam: kasa da düzelsin · İptal: sadece borç silinsin');
+  const ok = withUndo('Borç kaydı silindi' + (undoCash ? ' (kasa düzeltildi)' : ''), () => atomic(() => {
+    if (undoCash) for (const [k, l] of links) if (adjustCashLog(l, 0, true, k, '', true) === false) return false;
+    state.debts = state.debts.filter(x => x.id !== id);
+  }));
+  if (ok) $('debtEditDialog').close();
 };
 
 /* ---------- kurlar ---------- */
@@ -625,7 +671,8 @@ $('ratesOpen').onclick = () => { $('ratesStatus').textContent = ''; fillRates();
 $('ratesFetch').onclick = () => fetchRates(true);
 $('ratesForm').addEventListener('submit', e => {
   e.preventDefault(); const r = state.rates;
-  r.usd = num($('rUsd').value); r.eur = num($('rEur').value); r.g24 = num($('rG24').value); r.g22 = num($('rG22').value);
+  // Boş bırakılan kutu eski kuru korur (yanlışlıkla sıfırlanmasın). Silmek için 0 yazılır.
+  [['usd', 'rUsd'], ['eur', 'rEur'], ['g24', 'rG24'], ['g22', 'rG22']].forEach(([k, id]) => { const v = $(id).value.trim(); if (v !== '') r[k] = Math.max(0, num(v)); });
   r.updated = Date.now(); r.source = 'elle'; $('ratesDialog').close(); save();
 });
 
@@ -645,11 +692,23 @@ $('settingsForm').addEventListener('submit', e => {
 /* ---------- yedek ---------- */
 function openBackup() { renderBackupBanner(); $('backupDialog').showModal(); }
 $('backupOpen').onclick = openBackup; $('backupBannerBtn').onclick = openBackup;
-$('downloadBackup').onclick = () => {
-  S().lastBackup = Date.now(); save();
-  const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' }), url = URL.createObjectURL(blob), a = document.createElement('a');
-  a.href = url; a.download = 'ev-kasa-yedek-' + new Date().toISOString().slice(0, 10) + '.json'; document.body.append(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 5000); renderBackupBanner();
+$('downloadBackup').onclick = async () => {
+  const name = 'ev-kasa-yedek-' + dayKey(Date.now()) + '.json';
+  const text = JSON.stringify(Object.assign({}, state, { settings: Object.assign({}, S(), { lastBackup: Date.now() }) }), null, 2);
+  const done = () => { S().lastBackup = Date.now(); save(); renderBackupBanner(); };
+  // iPhone ana ekran uygulamasında indirme bağlantısı çoğu zaman çalışmaz; paylaş menüsü ("Dosyalara Kaydet") kullanılır.
+  try {
+    const file = new File([text], name, { type: 'application/json' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title: 'Ev Kasa yedeği' });
+      return done();
+    }
+  } catch (e) {
+    if (e && e.name === 'AbortError') return; // kullanıcı vazgeçti: yedek alınmış sayılmaz
+  }
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' })), a = document.createElement('a');
+  a.href = url; a.download = name; document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000); done();
 };
 $('restoreBackup').onclick = async () => {
   try {
@@ -674,7 +733,10 @@ function withUndo(label, fn) {
   return true;
 }
 $('toastUndo').onclick = () => {
-  if (!undoSnap) return; state = migrate(JSON.parse(undoSnap)); undoSnap = null; $('toast').hidden = true;
+  if (!undoSnap) return;
+  const keep = { rates: Object.assign({}, state.rates), history: state.history.slice(), drawer: state.drawer };
+  state = migrate(JSON.parse(undoSnap)); Object.assign(state, keep); // kurlar ve grafik geçmişi geri gitmesin
+  undoSnap = null; $('toast').hidden = true;
   document.querySelectorAll('dialog[open]').forEach(d => d.close()); save();
 };
 
@@ -699,12 +761,19 @@ $('exchangeForm').addEventListener('submit', e => {
   if (!positive(a) || !positive(g)) return alert('Miktarları gir.');
   if (a > num(d[f]) + 1e-9) return alert('Kasada yeterli ' + names[f] + ' yok.');
   const note = 'Bozdurma: ' + fmt(a) + ' ' + exUnit[f] + ' → ' + fmt(g) + ' ' + exUnit[t] + ($('exNote').value.trim() ? ' · ' + $('exNote').value.trim() : '');
-  addCash(state.drawer, f, 'out', a, note); addCash(state.drawer, t, 'in', g, note);
+  const pair = uid(); addCash(state.drawer, f, 'out', a, note, { pair }); addCash(state.drawer, t, 'in', g, note, { pair });
   $('exchangeDialog').close(); save();
 });
 
 /* ---------- kiracılar ---------- */
 function tenantDue(t, mk) { return t.active && t.start <= mk; }
+// Rapor için: kiracı o ay oturuyor muydu? (taşınan kiracının geçmiş ayları da sayılır)
+function tenantLived(t, mk) {
+  if (t.start > mk) return false;
+  if (t.active) return true;
+  if (t.end) return mk <= t.end;
+  return !!t.pays[mk]; // taşınma ayı bilinmeyen eski kayıtlarda yalnızca ödenen aylar
+}
 function tenantStatus(t, mk) {
   if (t.pays[mk]) return 'ok';
   const cur = monthKey(Date.now());
@@ -773,7 +842,11 @@ $('tenantForm').addEventListener('submit', e => {
   if (!positive(amount)) return alert('Kira tutarını gir.');
   const data = { name: $('tName').value.trim(), prop: $('tProp').value.trim() || 'Mülk', unitLabel: $('tUnit').value.trim(), amount, cur: $('tCur').value, day, start: $('tStart').value || monthKey(Date.now()), note: $('tNote').value.trim(), active: $('tActive').checked };
   const id = $('tenantDialog').dataset.id, t = id && state.rent.tenants.find(x => x.id === id);
-  if (t) Object.assign(t, data); else state.rent.tenants.push(Object.assign({ id: uid(), pays: {} }, data, { active: true }));
+  if (t) {
+    if (t.active && !data.active) data.end = monthKey(Date.now()); // taşındı: bu ay son ay
+    else if (data.active) data.end = '';
+    Object.assign(t, data);
+  } else state.rent.tenants.push(Object.assign({ id: uid(), pays: {} }, data, { active: true }));
   $('tenantDialog').close(); save();
 });
 $('tenantDelete').onclick = () => {
@@ -797,7 +870,7 @@ $('rentPayForm').addEventListener('submit', e => {
   const ts = fromDateInput($('rpDate').value) || Date.now(), pay = { ts, amount, drawer: '', logId: '' };
   if ($('rpToSafe').checked) {
     const k = $('rpDrawer').value; addCash(k, unitCur[t.cur], 'in', amount, 'Kira: ' + t.name + ' · ' + monthName(mk));
-    pay.drawer = k; pay.logId = state.safe[k].logs[0].id;
+    pay.drawer = k; pay.logId = state.safe[k].logs[0].id; // addCash yeni kaydı başa ekler
   }
   t.pays[mk] = pay; $('rentPayDialog').close(); save();
 });

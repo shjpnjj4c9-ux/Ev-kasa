@@ -1,7 +1,7 @@
-// Ev Kasa servis çalışanı — sürüm 4
+// Ev Kasa servis çalışanı — sürüm 5
 // Önce internetten en yeni dosyayı dener, internet yoksa kayıtlı kopyayı açar.
-const CACHE = 'ev-kasa-v4';
-const ASSETS = ['./', './index.html', './app.js?v=4', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
+const CACHE = 'ev-kasa-v5';
+const ASSETS = ['./', './index.html', './app.js?v=5', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE)
     .then(c => Promise.all(ASSETS.map(u => fetch(new Request(u, { cache: 'reload' })).then(r => r.ok ? c.put(u, r) : null).catch(() => null))))
