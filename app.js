@@ -16,7 +16,7 @@ if (!document.getElementById('reportTab')) {
 /* Ev Kasa & Cari — sürüm 2
    Veriler yalnızca bu cihazda (localStorage) saklanır. Kişi ve firma isimleri
    koda yazılmaz; kullanıcı Ayarlar'dan girer. */
-const APP_VERSION = 6;
+const APP_VERSION = 7;
 const KEY = 'ev_kasa_data_v2';
 const DRAWERS = ['d1', 'd2'];
 /* 1. sürümdeki kayıt anahtarı ve alan adları koda açık yazılmaz; yalnızca geri
@@ -222,7 +222,8 @@ function extras() {
   CUR.forEach(c => cari[c] = num(state.cari[c]));
   state.debts.filter(d => !d.closed).forEach(d => { debt[unitCur[d.unit]] += debtLeft(d); });
   const cariTl = CUR.reduce((a, c) => a + cari[c] * rateOf(c), 0), debtTl = CUR.reduce((a, c) => a + debt[c] * rateOf(c), 0);
-  return { cari, debt, cariTl, debtTl, tl: cariTl + debtTl };
+  const mus = musBalance(), musTl = mus * rateOf('usd'); // müşteri hesabı (dolar) bakiyesi: sadece toplamda görünür, kasayı değiştirmez
+  return { cari, debt, cariTl, debtTl, mus, musTl, tl: cariTl + debtTl + musTl };
 }
 const loanLeft = l => Math.max(0, num(l.amount) - l.returns.reduce((a, r) => a + num(r.amount), 0));
 const openLoans = k => state.loans.filter(l => !l.closed && l.drawer === k);
@@ -247,13 +248,14 @@ function renderTotal(d) {
   if (g22Sum(d)) show('22 ayar', fmt(g22Sum(d)) + ' gr', v.g22);
   if (withEx && CUR.some(c => ex.cari[c])) show(cariName(), curLine(ex.cari), ex.cariTl);
   if (withEx && CUR.some(c => ex.debt[c])) show(debtTitle() + ' (alacak)', curLine(ex.debt), ex.debtTl);
+  if (withEx && Math.abs(ex.mus) > 1e-9) show(musName() + ' (alacak)', fmt(ex.mus) + ' $', ex.musTl);
   const ls = loanSums(k);
   if (CASH.some(c => ls[c] > 1e-9)) show('Ödünç (geri gelecek)', CASH.filter(c => ls[c] > 1e-9).map(c => fmt(ls[c]) + ' ' + units[c]).join(' + '), loansTl(k));
   if (!host.children.length) host.append(txt('div', 'Bu çekmecede henüz varlık yok.'));
   const all = DRAWERS.reduce((a, x) => a + drawerTotal(x), 0);
   $('totalAll').textContent = 'Genel toplam (iki çekmece' + (S().extraTo !== 'none' ? ', cari ve alacaklar dahil' : '') + '): ≈ ' + tl(all);
   const r = state.rates, miss = DRAWERS.flatMap(x => missingRates(state.safe[x]));
-  if ((CUR.some(c => ex.cari[c] || ex.debt[c])) && ((ex.cari.usd || ex.debt.usd) && !r.usd || (ex.cari.eur || ex.debt.eur) && !r.eur)) miss.push('Dolar/Euro');
+  if ((ex.mus || CUR.some(c => ex.cari[c] || ex.debt[c])) && ((ex.cari.usd || ex.debt.usd || ex.mus) && !r.usd || (ex.cari.eur || ex.debt.eur) && !r.eur)) miss.push('Dolar/Euro');
   const warn = [];
   if (miss.length) warn.push('Kuru girilmemiş: ' + [...new Set(miss)].join(', ') + '. "Kurlar" düğmesinden güncelle.');
   if (r.updated && Date.now() - r.updated > DAY) warn.push('Kurlar ' + fmtDate(r.updated) + ' tarihli, güncel olmayabilir.');
