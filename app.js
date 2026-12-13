@@ -16,7 +16,7 @@ if (!document.getElementById('reportTab')) {
 /* Ev Kasa & Cari — sürüm 2
    Veriler yalnızca bu cihazda (localStorage) saklanır. Kişi ve firma isimleri
    koda yazılmaz; kullanıcı Ayarlar'dan girer. */
-const APP_VERSION = 5;
+const APP_VERSION = 6;
 const KEY = 'ev_kasa_data_v2';
 const DRAWERS = ['d1', 'd2'];
 /* 1. sürümdeki kayıt anahtarı ve alan adları koda açık yazılmaz; yalnızca geri
@@ -65,8 +65,8 @@ function button(label, cls, onClick) { const b = txt('button', label, 'btn ' + (
 
 /* ---------- veri yapısı ---------- */
 const emptyDrawer = () => ({ usd: 0, eur: 0, try: 0, g24: 0, g22: [], logs: [] });
-const defaultSettings = () => ({ drawerNames: { d1: '', d2: '' }, cariName: '', cariPerson: '', debtTitle: '', initials: '', named: false, lastBackup: 0, extraTo: 'd1' });
-const emptyState = () => ({ version: APP_VERSION, drawer: 'd1', safe: { d1: emptyDrawer(), d2: emptyDrawer() }, cari: { usd: 0, eur: 0, try: 0, logs: [] }, debts: [], rates: { usd: 0, eur: 0, g24: 0, g22: 0, updated: 0, source: '' }, settings: defaultSettings(), rent: { tenants: [] }, history: [] });
+const defaultSettings = () => ({ drawerNames: { d1: '', d2: '' }, cariName: '', cariPerson: '', debtTitle: '', initials: '', named: false, lastBackup: 0, extraTo: 'd1', musteriName: '', fatherDrawer: 'd2', v6seen: false });
+const emptyState = () => ({ version: APP_VERSION, drawer: 'd1', safe: { d1: emptyDrawer(), d2: emptyDrawer() }, cari: { usd: 0, eur: 0, try: 0, logs: [] }, debts: [], rates: { usd: 0, eur: 0, g24: 0, g22: 0, updated: 0, source: '' }, settings: defaultSettings(), rent: { tenants: [] }, history: [], musteri: { logs: [] }, loans: [] });
 
 function fixLog(l) {
   const o = Object.assign({}, l);
@@ -112,11 +112,17 @@ function migrate(s) {
   out.history = Array.isArray(s.history) ? s.history.filter(h => h && /^\d{4}-\d{2}-\d{2}$/.test(h.d)).map(h => ({ d: h.d, d1: num(h.d1), d2: num(h.d2), all: num(h.all) })) : [];
   if (s.rates && typeof s.rates === 'object') ['usd', 'eur', 'g24', 'g22', 'updated'].forEach(k => out.rates[k] = num(s.rates[k]));
   if (s.rates && s.rates.source) out.rates.source = String(s.rates.source);
+  // 6. sürüm: müşteri hesabı ve ödünç kayıtları (eski veride yoksa boş başlar)
+  const mus = s.musteri && Array.isArray(s.musteri.logs) ? s.musteri.logs : [];
+  out.musteri.logs = mus.map(l => ({ id: l.id || uid(), type: l.type === 'borc' ? 'borc' : 'odeme', amount: num(l.amount), ts: num(l.ts) || parseTr(l.date), date: String(l.date || ''), who: String(l.who || ''), note: String(l.note || ''), cariLogId: String(l.cariLogId || ''), created: num(l.created) }));
+  out.loans = (Array.isArray(s.loans) ? s.loans : []).map(l => ({ id: l.id || uid(), drawer: DRAWERS.includes(l.drawer) ? l.drawer : 'd2', asset: CASH.includes(l.asset) ? l.asset : 'try', amount: num(l.amount), ts: num(l.ts), date: String(l.date || ''), note: String(l.note || ''), logId: String(l.logId || ''), closed: !!l.closed, closedTs: num(l.closedTs),
+    returns: Array.isArray(l.returns) ? l.returns.map(r => ({ id: r.id || uid(), amount: num(r.amount), ts: num(r.ts), date: String(r.date || ''), logId: String(r.logId || '') })) : [] }));
   if (s.settings && typeof s.settings === 'object') {
     const st = s.settings, o = out.settings;
     if (st.drawerNames) DRAWERS.forEach(k => o.drawerNames[k] = String(st.drawerNames[k] || ''));
     ['cariName', 'cariPerson', 'debtTitle', 'initials'].forEach(k => o[k] = String(st[k] || ''));
     o.named = !!st.named; o.lastBackup = num(st.lastBackup); o.extraTo = ['d1', 'd2', 'none'].includes(st.extraTo) ? st.extraTo : 'd1';
+    o.musteriName = String(st.musteriName || ''); o.fatherDrawer = ['d1', 'd2', 'none'].includes(st.fatherDrawer) ? st.fatherDrawer : 'd2'; o.v6seen = !!st.v6seen;
   }
   return out;
 }
@@ -154,6 +160,8 @@ const drawerName = k => S().drawerNames[k] || (k === 'd1' ? '1. Çekmece' : '2. 
 const cariName = () => S().cariName || 'Cari Hesap';
 const cariPerson = () => S().cariPerson || 'Karşı taraf';
 const debtTitle = () => S().debtTitle || 'Borç';
+const musName = () => S().musteriName || 'Müşteri';
+const PURPOSE = { harclik: 'Harçlık', masraf: 'Adına masraf', odunc: 'Ödünç' };
 const cariModes = () => ({ tahsilat: 'Müşteriden tahsilat (+Alacak)', odeme: cariPerson() + ' adına ödeme (+Alacak)', teslim: cariPerson() + ' para gönderdi (−Bakiye)' });
 
 /* ---------- hesaplar ---------- */
@@ -192,14 +200,14 @@ function renderLabels() {
     sel.replaceChildren(...opts);
     sel.value = extra ? (['d1', 'd2', 'none'].includes(v) ? v : S().extraTo) : (DRAWERS.includes(v) ? v : state.drawer);
   });
-  $('tabCari').textContent = cariName(); $('tabDebt').textContent = debtTitle();
+  $('tabCari').textContent = cariName(); $('tabDebt').textContent = debtTitle(); $('tabMusteri').textContent = musName();
   $('cariLabel').textContent = cariName() + ' · ' + cariPerson();
   $('cariOdemeBtn').textContent = '+ ' + cariPerson() + ' adına ödeme yaptım';
   $('cariTeslimBtn').textContent = '− ' + cariPerson() + ' para gönderdi (bakiyeden düş)';
 }
 
 function renderBackupBanner() {
-  const lb = S().lastBackup, hasData = DRAWERS.some(k => state.safe[k].logs.length) || state.cari.logs.length || state.debts.length;
+  const lb = S().lastBackup, hasData = DRAWERS.some(k => state.safe[k].logs.length) || state.cari.logs.length || state.debts.length || state.musteri.logs.length;
   const days = lb ? Math.floor((Date.now() - lb) / DAY) : null;
   $('lastBackupInfo').textContent = lb ? 'Son yedek: ' + fmtDate(lb) + ' (' + (days === 0 ? 'bugün' : days + ' gün önce') + ')' : 'Bu sürümde henüz yedek alınmadı.';
   const show = hasData && (!lb || days >= 7);
@@ -216,7 +224,11 @@ function extras() {
   const cariTl = CUR.reduce((a, c) => a + cari[c] * rateOf(c), 0), debtTl = CUR.reduce((a, c) => a + debt[c] * rateOf(c), 0);
   return { cari, debt, cariTl, debtTl, tl: cariTl + debtTl };
 }
-function drawerTotal(k) { return sum(drawerValue(state.safe[k])) + (S().extraTo === k ? extras().tl : 0); }
+const loanLeft = l => Math.max(0, num(l.amount) - l.returns.reduce((a, r) => a + num(r.amount), 0));
+const openLoans = k => state.loans.filter(l => !l.closed && l.drawer === k);
+function loanSums(k) { const o = { usd: 0, eur: 0, try: 0, g24: 0 }; openLoans(k).forEach(l => o[l.asset] += loanLeft(l)); return o; }
+function loansTl(k) { const o = loanSums(k), r = state.rates; return o.usd * r.usd + o.eur * r.eur + o.try + o.g24 * r.g24; }
+function drawerTotal(k) { return sum(drawerValue(state.safe[k])) + (S().extraTo === k ? extras().tl : 0) + loansTl(k); }
 const curLine = o => CUR.filter(c => Math.abs(o[c]) > 1e-9).map(c => fmt(o[c]) + ' ' + units[c]).join(' + ') || '0';
 function tline(label, amount, value) {
   const row = txt('div', '', 'tline'), l = txt('span', label + ': '); l.append(txt('b', amount));
@@ -235,6 +247,8 @@ function renderTotal(d) {
   if (g22Sum(d)) show('22 ayar', fmt(g22Sum(d)) + ' gr', v.g22);
   if (withEx && CUR.some(c => ex.cari[c])) show(cariName(), curLine(ex.cari), ex.cariTl);
   if (withEx && CUR.some(c => ex.debt[c])) show(debtTitle() + ' (alacak)', curLine(ex.debt), ex.debtTl);
+  const ls = loanSums(k);
+  if (CASH.some(c => ls[c] > 1e-9)) show('Ödünç (geri gelecek)', CASH.filter(c => ls[c] > 1e-9).map(c => fmt(ls[c]) + ' ' + units[c]).join(' + '), loansTl(k));
   if (!host.children.length) host.append(txt('div', 'Bu çekmecede henüz varlık yok.'));
   const all = DRAWERS.reduce((a, x) => a + drawerTotal(x), 0);
   $('totalAll').textContent = 'Genel toplam (iki çekmece' + (S().extraTo !== 'none' ? ', cari ve alacaklar dahil' : '') + '): ≈ ' + tl(all);
@@ -281,10 +295,12 @@ function renderSafe() {
   });
   if (!d.g22.length) $('goldList').append(txt('div', 'Henüz kayıtlı 22 ayar altın yok.', 'empty'));
   const q = $('safeSearch').value.trim().toLocaleLowerCase('tr-TR');
-  const list = d.logs.filter(l => matches(q, l.note, l.date, assetLabel[l.asset] || l.asset, fmt(l.amount)));
+  const list = d.logs.filter(l => matches(q, l.note, l.date, assetLabel[l.asset] || l.asset, fmt(l.amount), PURPOSE[l.purpose] || ''));
+  renderLoans();
   $('safeLogs').replaceChildren();
   list.slice(0, 100).forEach(l => {
-    const el = record(String(l.note || l.asset || 'Kasa işlemi'), String(l.date || '') + ' · Kalan: ' + fmt(l.after) + ' ' + String(l.unit || ''), (l.type === 'out' ? '−' : '+') + fmt(l.amount) + ' ' + String(l.unit || ''), l.type === 'out');
+    const tag = l.purpose && PURPOSE[l.purpose] ? '[' + PURPOSE[l.purpose] + '] ' : l.loanId ? '[Ödünç geri] ' : '';
+    const el = record(tag + String(l.note || l.asset || 'Kasa işlemi'), String(l.date || '') + ' · Kalan: ' + fmt(l.after) + ' ' + String(l.unit || ''), (l.type === 'out' ? '−' : '+') + fmt(l.amount) + ' ' + String(l.unit || ''), l.type === 'out');
     if (['USD', 'EUR', 'TRY', 'G24'].includes(l.asset)) { const b = button('Düzenle', 'small', () => editCashLog(l.id)); el.append(b); }
     $('safeLogs').append(el);
   });
@@ -349,6 +365,7 @@ function allMonths() {
   DRAWERS.forEach(k => state.safe[k].logs.forEach(l => l.ts && set.add(monthKey(l.ts))));
   state.cari.logs.forEach(l => l.ts && set.add(monthKey(l.ts)));
   state.debts.forEach(d => { d.ts && set.add(monthKey(d.ts)); d.payments.forEach(p => p.ts && set.add(monthKey(p.ts))); });
+  state.musteri.logs.forEach(l => l.ts && set.add(monthKey(l.ts)));
   return [...set].sort().reverse();
 }
 function table(headers, rows) {
@@ -383,6 +400,13 @@ function renderReport() {
     crow.push([u, { t: '+' + fmt(plus), cls: 'pos' }, { t: '−' + fmt(minus), cls: 'neg' }]);
   });
   if (crow.length) body.append(table(['Birim', 'Alacak', 'Gelen'], crow)); else body.append(txt('div', 'Bu ay cari hareket yok.', 'empty'));
+  const ml = state.musteri.logs.filter(l => l.ts && monthKey(l.ts) === mk);
+  body.append(txt('div', musName(), 'label')); body.lastChild.style.margin = '16px 0 4px'; body.lastChild.style.color = '#a5b4fc';
+  if (ml.length) {
+    const bo = ml.filter(l => l.type === 'borc').reduce((a, l) => a + l.amount, 0), od = ml.filter(l => l.type === 'odeme').reduce((a, l) => a + l.amount, 0);
+    body.append(table(['Birim', 'Borç eklendi', 'Ödeme geldi'], [['$', { t: '+' + fmt(bo), cls: 'neg' }, { t: '−' + fmt(od), cls: 'pos' }]]));
+    body.append(txt('div', 'Güncel bakiye: ' + fmt(musBalance()) + ' $', 'muted'));
+  } else body.append(txt('div', 'Bu ay hareket yok.', 'empty'));
   body.append(txt('div', debtTitle(), 'label')); body.lastChild.style.margin = '16px 0 4px';
   const drow = [];
   ['$', '€', '₺'].forEach(u => {
@@ -409,6 +433,7 @@ function render() {
   renderLabels(); renderBackupBanner();
   if (activeTab === 'safe') renderSafe();
   if (activeTab === 'cari') renderCari();
+  if (activeTab === 'musteri') renderMusteri();
   if (activeTab === 'debt') renderDebts();
   if (activeTab === 'rent') renderRent();
   if (activeTab === 'report') renderReport();
@@ -416,7 +441,14 @@ function render() {
 
 /* ---------- kasa işlemleri ---------- */
 let active = { asset: 'usd', type: 'in' };
-function openTx(asset, type) { active = { asset, type }; $('txTitle').textContent = (type === 'out' ? 'Kasadan çıkış: ' : 'Kasaya ekle: ') + names[asset]; $('txForm').reset(); preview(); $('transaction').showModal(); }
+const isFatherDrawer = k => S().fatherDrawer === k;
+function openTx(asset, type) {
+  active = { asset, type }; $('txTitle').textContent = (type === 'out' ? 'Kasadan çıkış: ' : 'Kasaya ekle: ') + names[asset] + ' · ' + drawerName(state.drawer); $('txForm').reset();
+  const ask = type === 'out' && isFatherDrawer(state.drawer);
+  $('txPurposeWrap').hidden = !ask; $('txLoanHint').hidden = true;
+  preview(); $('transaction').showModal();
+}
+$('txPurpose').addEventListener('change', () => { $('txLoanHint').hidden = $('txPurpose').value !== 'odunc'; });
 function preview() { const old = num(state.safe[state.drawer][active.asset]), v = num($('txAmount').value); $('txPreview').textContent = 'Kasada: ' + fmt(old) + ' ' + units[active.asset] + ' → Kalacak: ' + fmt(old + (active.type === 'out' ? -v : v)) + ' ' + units[active.asset]; }
 $('txAmount').addEventListener('input', preview);
 function addCash(drawerKey, asset, type, amount, note, extra) {
@@ -429,12 +461,19 @@ $('txForm').addEventListener('submit', e => {
   e.preventDefault(); const amount = Number($('txAmount').value), d = state.safe[state.drawer];
   if (!positive(amount)) return alert('Pozitif tutar gir.');
   if (active.type === 'out' && amount > num(d[active.asset]) + 1e-9) return alert('Kasadaki miktardan fazla çıkış yapamazsın.');
-  addCash(state.drawer, active.asset, active.type, amount, $('txNote').value.trim() || (active.type === 'in' ? 'Kasaya eklendi' : 'Kasadan alındı'));
+  const purpose = $('txPurposeWrap').hidden ? '' : $('txPurpose').value;
+  if (!$('txPurposeWrap').hidden && !purpose) return alert('"Ne için?" seçimini yap.');
+  const note = $('txNote').value.trim();
+  if (purpose === 'odunc') {
+    const loanId = uid(), log = addCash(state.drawer, active.asset, 'out', amount, note || 'Kendime ödünç', { purpose, loanId });
+    state.loans.unshift({ id: loanId, drawer: state.drawer, asset: active.asset, amount, ts: log.ts, date: log.date, note, logId: log.id, closed: false, closedTs: 0, returns: [] });
+  } else addCash(state.drawer, active.asset, active.type, amount, note || (active.type === 'in' ? 'Kasaya eklendi' : purpose === 'harclik' ? 'Harçlık' : purpose === 'masraf' ? 'Adına masraf' : 'Kasadan alındı'), purpose ? { purpose } : null);
   $('transaction').close(); save();
 });
 function editCashLog(id) {
   const l = state.safe[state.drawer].logs.find(x => x.id === id);
   if (!l || !['USD', 'EUR', 'TRY', 'G24'].includes(l.asset)) return;
+  if (l.loanId && state.loans.some(x => x.id === l.loanId)) return alert('Bu kayıt bir ödünce bağlı. Değiştirmek için çekmecedeki "Kendime ödünç" kartını kullan (geri koy veya ödünç kaydını sil).');
   $('editCashTitle').textContent = 'Kasa kaydını düzenle · ' + (assetLabel[l.asset] || l.asset);
   $('editCashAmount').value = l.amount; $('editCashNote').value = l.note || '';
   $('editCashDialog').dataset.id = id; $('editCashDialog').showModal();
@@ -524,18 +563,33 @@ function editCari(id) {
   $('cariEditAmount').value = l.amount; $('cariEditCustomer').value = l.customer || ''; $('cariEditPlace').value = l.place || '';
   $('cariEditDialog').dataset.id = id; $('cariEditDialog').showModal();
 }
-function adjustCari(id, newAmount, remove) {
+function adjustCari(id, newAmount, remove, fields, noSave) {
   const logs = state.cari.logs, idx = logs.findIndex(x => x.id === id); if (idx < 0) return false;
   const l = logs[idx], c = unitCur[l.unit]; if (!c) return false;
   const sign = l.mode === 'teslim' ? -1 : 1, delta = (remove ? 0 : sign * newAmount) - sign * num(l.amount);
   state.cari[c] = num(state.cari[c]) + delta;
   logs.slice(0, idx).forEach(x => { if (x.unit === l.unit) x.after = num(x.after) + delta; });
   if (remove) logs.splice(idx, 1);
-  else { l.amount = newAmount; l.after = num(l.after) + delta; l.customer = $('cariEditCustomer').value.trim() || 'Belirtilmedi'; l.place = $('cariEditPlace').value.trim() || '-'; }
-  save(); return true;
+  else {
+    l.amount = newAmount; l.after = num(l.after) + delta;
+    const f = fields || { customer: $('cariEditCustomer').value.trim(), place: $('cariEditPlace').value.trim() };
+    l.customer = f.customer || 'Belirtilmedi'; l.place = f.place || '-';
+  }
+  if (!noSave) save();
+  return true;
 }
-$('cariEditForm').addEventListener('submit', e => { e.preventDefault(); const a = Number($('cariEditAmount').value); if (!positive(a)) return alert('Pozitif tutar gir.'); if (adjustCari($('cariEditDialog').dataset.id, a, false)) $('cariEditDialog').close(); });
-$('cariDelete').onclick = () => { if (withUndo('Cari kaydı silindi', () => adjustCari($('cariEditDialog').dataset.id, 0, true))) $('cariEditDialog').close(); };
+const musOf = c => c && c.musId ? state.musteri.logs.find(m => m.id === c.musId && m.cariLogId === c.id) : null;
+$('cariEditForm').addEventListener('submit', e => {
+  e.preventDefault(); const id = $('cariEditDialog').dataset.id, a = Number($('cariEditAmount').value); if (!positive(a)) return alert('Pozitif tutar gir.');
+  const m = musOf(state.cari.logs.find(x => x.id === id));
+  // Müşteri ödemesine bağlı kayıtta tutar iki tarafta da aynı kalır
+  if (atomic(() => { if (adjustCari(id, a, false, null, true) === false) return false; if (m) m.amount = a; })) $('cariEditDialog').close();
+});
+$('cariDelete').onclick = () => {
+  const id = $('cariEditDialog').dataset.id, m = musOf(state.cari.logs.find(x => x.id === id));
+  if (m && !confirm('Bu kayıt ' + musName() + ' hesabındaki bir ödemeyle bağlantılı. Sadece buradan silinecek; ' + musName() + ' tarafındaki ödeme kaydı kalır. Devam edilsin mi?')) return;
+  if (withUndo('Cari kaydı silindi', () => atomic(() => { if (adjustCari(id, 0, true, null, true) === false) return false; if (m) m.cariLogId = ''; }))) $('cariEditDialog').close();
+};
 
 /* ---------- borçlar ---------- */
 $('debtFromSafe').onchange = () => $('debtDrawerWrap').hidden = !$('debtFromSafe').checked;
@@ -679,6 +733,9 @@ $('ratesForm').addEventListener('submit', e => {
 /* ---------- ayarlar ---------- */
 function openSettings(intro) {
   const s = S(); $('settingsIntro').hidden = !intro;
+  $('settingsIntro').textContent = intro === 'v6' ? 'Yeni sürüm! Müşteri hesabının adını (örn. firma adı) yaz ve "Kendime ödünç" takibinin yapılacağı çekmeceyi seç. Mevcut kayıtların hiçbiri değişmedi.' : 'Hoş geldiniz! Çekmece ve kişi isimleri sadece bu telefonda saklanır. Lütfen isimleri bir kez yazın.';
+  $('sFather').replaceChildren(...DRAWERS.map(k => { const o = txt('option', drawerName(k)); o.value = k; return o; }), (() => { const o = txt('option', 'Ödünç takibi yapma'); o.value = 'none'; return o; })());
+  $('sFather').value = s.fatherDrawer; $('sMus').value = s.musteriName;
   renderLabels(); $('sExtra').value = s.extraTo; $('sD1').value = s.drawerNames.d1; $('sD2').value = s.drawerNames.d2; $('sCari').value = s.cariName; $('sPerson').value = s.cariPerson; $('sDebt').value = s.debtTitle; $('sInit').value = s.initials;
   $('settingsDialog').showModal();
 }
@@ -686,7 +743,7 @@ $('settingsOpen').onclick = () => openSettings(false);
 $('settingsForm').addEventListener('submit', e => {
   e.preventDefault(); const s = S();
   s.drawerNames.d1 = $('sD1').value.trim(); s.drawerNames.d2 = $('sD2').value.trim(); s.cariName = $('sCari').value.trim(); s.cariPerson = $('sPerson').value.trim(); s.debtTitle = $('sDebt').value.trim(); s.initials = $('sInit').value.trim().toLocaleUpperCase('tr-TR');
-  s.extraTo = $('sExtra').value; s.named = true; $('settingsDialog').close(); save();
+  s.extraTo = $('sExtra').value; s.musteriName = $('sMus').value.trim(); s.fatherDrawer = $('sFather').value; s.named = true; s.v6seen = true; $('settingsDialog').close(); save();
 });
 
 /* ---------- yedek ---------- */
@@ -885,6 +942,138 @@ function unpayRent(id, mk) {
   });
 }
 
+/* ---------- kendime ödünç (çekmeceden alınıp geri konan para) ---------- */
+function renderLoans() {
+  const k = state.drawer, open = openLoans(k), closed = state.loans.filter(l => l.closed && l.drawer === k);
+  $('loanCard').hidden = !open.length && !closed.length && !isFatherDrawer(k);
+  if ($('loanCard').hidden) return;
+  $('loanLabel').textContent = 'Kendime ödünç · ' + drawerName(k) + ' çekmecesinden';
+  const ls = loanSums(k);
+  $('loanSub').textContent = open.length ? 'Geri konacak: ' + CASH.filter(c => ls[c] > 1e-9).map(c => fmt(ls[c]) + ' ' + units[c]).join(' + ') + ' (≈ ' + tl(loansTl(k)) + ')' : 'Açık ödünç yok. "Kasadan Al" → "Kendime ödünç" ile eklenir.';
+  $('loanList').replaceChildren(...open.map(l => {
+    const el = txt('div', '', 'item'), top = txt('div', '', 'row'), left = txt('div', '');
+    const days = Math.floor((Date.now() - l.ts) / DAY), back = num(l.amount) - loanLeft(l);
+    left.append(txt('strong', fmt(loanLeft(l)) + ' ' + units[l.asset] + ' geri konacak'), txt('div', fmtDay(l.ts) + ' · ' + (days <= 0 ? 'bugün' : days + ' gün önce') + ' · Alınan ' + fmt(l.amount) + ' ' + units[l.asset] + (back > 1e-9 ? ' · Geri konan ' + fmt(back) : '') + (l.note ? ' · ' + l.note : ''), 'muted'));
+    top.append(left, button('Geri koydum', 'in small', () => openLoan(l.id))); el.append(top); return el;
+  }));
+  $('loanClosedSummary').textContent = 'Geri konanlar (' + closed.length + ')';
+  $('loanClosed').replaceChildren(...(closed.length ? closed.sort((a, b) => b.closedTs - a.closedTs).slice(0, 50).map(l => {
+    const el = txt('div', '', 'item row'), left = txt('div', '');
+    left.append(txt('strong', fmt(l.amount) + ' ' + units[l.asset] + (l.note ? ' · ' + l.note : '')), txt('div', 'Alındı ' + fmtDay(l.ts) + ' · Geri kondu ' + (l.closedTs ? fmtDay(l.closedTs) : '-'), 'muted'));
+    el.append(left, button('Düzenle', 'small', () => openLoan(l.id))); return el;
+  }) : [txt('div', 'Henüz yok.', 'empty')]));
+}
+function openLoan(id) {
+  const l = state.loans.find(x => x.id === id); if (!l) return;
+  $('loanDialog').dataset.id = id; $('loanForm').reset();
+  $('loanTitle').textContent = 'Ödünç · ' + drawerName(l.drawer);
+  $('loanInfo').textContent = fmtDay(l.ts) + ' tarihinde ' + fmt(l.amount) + ' ' + units[l.asset] + ' alındı' + (l.note ? ' (' + l.note + ')' : '') + '. Kalan: ' + fmt(loanLeft(l)) + ' ' + units[l.asset] + '. Geri koyduğunda para ' + drawerName(l.drawer) + ' çekmecesine eklenir; başka çekmece değişmez.';
+  $('loanAmount').value = loanLeft(l) || ''; $('loanDate').value = toDateInput(Date.now());
+  $('loanAmount').disabled = l.closed; $('loanForm').querySelector('[type=submit]').hidden = l.closed;
+  $('loanDialog').showModal();
+}
+$('loanForm').addEventListener('submit', e => {
+  e.preventDefault(); const l = state.loans.find(x => x.id === $('loanDialog').dataset.id); if (!l || l.closed) return;
+  const amount = Number($('loanAmount').value), left = loanLeft(l);
+  if (!positive(amount)) return alert('Geçerli miktar gir.');
+  if (amount > left + 1e-9) return alert('Kalan ödünçten (' + fmt(left) + ' ' + units[l.asset] + ') fazla girilemez.');
+  const ts = fromDateInput($('loanDate').value) || Date.now();
+  const log = addCash(l.drawer, l.asset, 'in', amount, 'Ödünç geri kondu' + (l.note ? ': ' + l.note : ''), { loanId: l.id });
+  l.returns.push({ id: uid(), amount, ts, date: fmtDate(ts), logId: log.id });
+  if (loanLeft(l) <= 1e-9) { l.closed = true; l.closedTs = ts; }
+  $('loanDialog').close(); save();
+});
+$('loanDelete').onclick = () => {
+  const id = $('loanDialog').dataset.id, l = state.loans.find(x => x.id === id); if (!l) return;
+  if (!confirm('Bu ödünç kaydı ve ona bağlı kasa hareketleri silinsin mi? ' + drawerName(l.drawer) + ' çekmecesi, ödünç hiç alınmamış gibi düzeltilir.')) return;
+  const ok = withUndo('Ödünç kaydı silindi', () => atomic(() => {
+    for (const r of l.returns) if (hasCashLog(l.drawer, r.logId) && adjustCashLog(r.logId, 0, true, l.drawer, '', true) === false) return false;
+    if (hasCashLog(l.drawer, l.logId) && adjustCashLog(l.logId, 0, true, l.drawer, '', true) === false) return false;
+    state.loans = state.loans.filter(x => x.id !== id);
+  }));
+  if (ok) $('loanDialog').close();
+};
+
+/* ---------- müşteri hesabı (dolar bakiye: müşterinin bana borcu) ---------- */
+const musBalance = () => state.musteri.logs.reduce((a, l) => a + (l.type === 'borc' ? 1 : -1) * num(l.amount), 0);
+const musSorted = () => state.musteri.logs.slice().sort((a, b) => (b.ts - a.ts) || (b.created - a.created));
+const sameName = (a, b) => !!a && !!b && a.trim().toLocaleLowerCase('tr-TR') === b.trim().toLocaleLowerCase('tr-TR');
+function renderMusteri() {
+  $('musLabel').textContent = musName() + ' · hesap';
+  const b = musBalance(); $('musBalance').textContent = fmt(b) + ' $'; $('musBalance').style.color = b < 0 ? 'var(--red)' : 'var(--gold)';
+  const q = $('musSearch').value.trim().toLocaleLowerCase('tr-TR');
+  let run = 0; const after = {};
+  musSorted().reverse().forEach(l => { run += (l.type === 'borc' ? 1 : -1) * l.amount; after[l.id] = run; });
+  const list = musSorted().filter(l => matches(q, l.who, l.note, fmtDay(l.ts), fmt(l.amount), l.type === 'borc' ? 'borç mal' : 'ödeme'));
+  $('musLogs').replaceChildren();
+  list.slice(0, 150).forEach(l => {
+    const title = l.type === 'borc' ? 'Borç eklendi' + (l.note ? ' · ' + l.note : '') : 'Ödeme geldi' + (l.who ? ' · ' + l.who + ' aldı' : '') + (l.note ? ' · ' + l.note : '');
+    const meta = fmtDay(l.ts) + ' · Bakiye: ' + fmt(after[l.id]) + ' $' + (l.cariLogId && state.cari.logs.some(c => c.id === l.cariLogId) ? ' · ' + cariName() + ' hesabına da eklendi' : '');
+    const el = record(title, meta, (l.type === 'borc' ? '+' : '−') + fmt(l.amount) + ' $', l.type !== 'borc');
+    el.append(button('Düzenle', 'small', () => openMus(l.type, l.id))); $('musLogs').append(el);
+  });
+  limitNote($('musLogs'), 150, list.length);
+  if (!list.length) $('musLogs').append(txt('div', q ? 'Aramaya uyan kayıt yok.' : 'Henüz kayıt yok.', 'empty'));
+}
+function musWhoOptions() {
+  const names = [cariPerson(), ...state.musteri.logs.map(l => l.who)].filter(Boolean);
+  $('musWhoList').replaceChildren(...[...new Set(names)].map(n => { const o = document.createElement('option'); o.value = n; return o; }));
+}
+function updateMusLink() { // ödemeyi cari kişisi aldıysa onun bakiyesine de ekleme seçeneği
+  const show = $('musDialog').dataset.type === 'odeme';
+  $('musLinkWrap').hidden = !show;
+  $('musLinkText').textContent = cariPerson() + ' aldıysa: ' + cariName() + ' hesabına da ekle (' + cariPerson() + '\'daki bakiye artar)';
+}
+function openMus(type, id) {
+  const l = id ? state.musteri.logs.find(x => x.id === id) : null;
+  if (l) type = l.type;
+  $('musForm').reset(); $('musDialog').dataset.type = type; $('musDialog').dataset.id = id || '';
+  $('musTitle').textContent = (l ? 'Düzenle · ' : '') + (type === 'borc' ? musName() + ' · borç ekle (mal gönderdim)' : musName() + ' · ödeme geldi');
+  $('musInfo').textContent = 'Şu anki bakiye: ' + fmt(musBalance()) + ' $' + (type === 'borc' ? ' → borç eklenince artar.' : ' → ödeme girilince düşer.');
+  $('musWhoWrap').hidden = type !== 'odeme'; musWhoOptions(); updateMusLink();
+  $('musAmount').value = l ? l.amount : ''; $('musDate').value = toDateInput(l ? l.ts : Date.now());
+  $('musWho').value = l ? l.who : ''; $('musNote').value = l ? l.note : '';
+  $('musLink').checked = l ? !!(l.cariLogId && state.cari.logs.some(c => c.id === l.cariLogId)) : false;
+  $('musDelete').hidden = !l; $('musDialog').showModal();
+}
+$('musWho').addEventListener('input', () => { if (!$('musDialog').dataset.id) $('musLink').checked = sameName($('musWho').value, cariPerson()); });
+$('musDebtBtn').onclick = () => openMus('borc'); $('musPayBtn').onclick = () => openMus('odeme');
+$('musSearch').addEventListener('input', renderMusteri);
+// Bağlı cari kaydı: cari hesabına "müşteriden tahsilat" olarak eklenir
+function cariPlaceFor(l) { return musName() + ' ödemesi' + (l.who ? ' · ' + l.who + ' aldı' : '') + ' · ' + fmtDay(l.ts) + (l.note ? ' · ' + l.note : ''); }
+function addLinkedCari(l) {
+  state.cari.usd = num(state.cari.usd) + l.amount;
+  const c = Object.assign({ id: uid(), mode: 'tahsilat', amount: l.amount, unit: '$', after: state.cari.usd, customer: musName(), place: cariPlaceFor(l), musId: l.id }, stamp());
+  state.cari.logs.unshift(c); l.cariLogId = c.id;
+}
+$('musForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const type = $('musDialog').dataset.type, id = $('musDialog').dataset.id, amount = Number($('musAmount').value);
+  if (!positive(amount)) return alert('Geçerli tutar gir.');
+  const ts = fromDateInput($('musDate').value) || Date.now(), who = type === 'odeme' ? $('musWho').value.trim() : '', note = $('musNote').value.trim(), link = type === 'odeme' && $('musLink').checked;
+  const ok = atomic(() => {
+    let l = id ? state.musteri.logs.find(x => x.id === id) : null;
+    if (!l) { l = { id: uid(), type, amount, ts, date: fmtDate(ts), who, note, cariLogId: '', created: Date.now() }; state.musteri.logs.push(l); }
+    else Object.assign(l, { amount, ts: fromDateInput($('musDate').value, l.ts) || l.ts, who, note }), l.date = fmtDate(l.ts);
+    const linked = l.cariLogId && state.cari.logs.some(c => c.id === l.cariLogId);
+    if (link && !linked) addLinkedCari(l);
+    else if (link && linked) { if (adjustCari(l.cariLogId, amount, false, { customer: musName(), place: cariPlaceFor(l) }, true) === false) return false; }
+    else if (!link && linked) { if (adjustCari(l.cariLogId, 0, true, null, true) === false) return false; l.cariLogId = ''; }
+    else l.cariLogId = '';
+  });
+  if (ok) $('musDialog').close();
+});
+$('musDelete').onclick = () => {
+  const id = $('musDialog').dataset.id, l = state.musteri.logs.find(x => x.id === id); if (!l) return;
+  const linked = l.cariLogId && state.cari.logs.some(c => c.id === l.cariLogId);
+  if (!confirm('Bu kayıt silinsin mi?' + (linked ? ' ' + cariName() + ' hesabındaki bağlı tahsilat da silinecek.' : ''))) return;
+  const ok = withUndo('Müşteri kaydı silindi', () => atomic(() => {
+    if (linked && adjustCari(l.cariLogId, 0, true, null, true) === false) return false;
+    state.musteri.logs = state.musteri.logs.filter(x => x.id !== id);
+  }));
+  if (ok) $('musDialog').close();
+};
+
 /* ---------- varlık grafiği ---------- */
 function shortTl(x) { const a = Math.abs(x); return a >= 1e6 ? fmt(x / 1e6, 2) + ' Mn' : a >= 1e3 ? fmt(x / 1e3, 0) + ' bin' : fmt(x, 0); }
 function renderChart() {
@@ -916,7 +1105,7 @@ function renderChart() {
 /* ---------- gezinme ---------- */
 document.querySelectorAll('[data-drawer]').forEach(b => b.onclick = () => { state.drawer = b.dataset.drawer; save(); });
 document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => {
-  activeTab = b.dataset.tab; ['safe', 'cari', 'debt', 'rent', 'report'].forEach(t => $(t + 'Tab').hidden = t !== activeTab);
+  activeTab = b.dataset.tab; ['safe', 'cari', 'musteri', 'debt', 'rent', 'report'].forEach(t => $(t + 'Tab').hidden = t !== activeTab);
   document.querySelectorAll('[data-tab]').forEach(n => n.classList.toggle('active', n.dataset.tab === activeTab)); render(); window.scrollTo(0, 0);
 });
 document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => $(b.dataset.close).close());
@@ -928,6 +1117,7 @@ window.addEventListener('online', connectivity); window.addEventListener('offlin
 render();
 try { sessionStorage.removeItem('ek_heal'); } catch (e) {}
 if (!S().named && !loadFailed) openSettings(true);
+else if (!S().v6seen && !loadFailed) openSettings('v6');
 if (!loadFailed && (!state.rates.updated || Date.now() - state.rates.updated > 3600000)) fetchRates(false);
 
 /* ---------- güncelleme (service worker) ---------- */
