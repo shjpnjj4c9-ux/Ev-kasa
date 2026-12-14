@@ -16,7 +16,7 @@ if (!document.getElementById('reportTab')) {
 /* Ev Kasa & Cari — sürüm 2
    Veriler yalnızca bu cihazda (localStorage) saklanır. Kişi ve firma isimleri
    koda yazılmaz; kullanıcı Ayarlar'dan girer. */
-const APP_VERSION = 7;
+const APP_VERSION = 8;
 const KEY = 'ev_kasa_data_v2';
 const DRAWERS = ['d1', 'd2'];
 /* 1. sürümdeki kayıt anahtarı ve alan adları koda açık yazılmaz; yalnızca geri
@@ -66,7 +66,7 @@ function button(label, cls, onClick) { const b = txt('button', label, 'btn ' + (
 /* ---------- veri yapısı ---------- */
 const emptyDrawer = () => ({ usd: 0, eur: 0, try: 0, g24: 0, g22: [], logs: [] });
 const defaultSettings = () => ({ drawerNames: { d1: '', d2: '' }, cariName: '', cariPerson: '', debtTitle: '', initials: '', named: false, lastBackup: 0, extraTo: 'd1', musteriName: '', fatherDrawer: 'd2', v6seen: false });
-const emptyState = () => ({ version: APP_VERSION, drawer: 'd1', safe: { d1: emptyDrawer(), d2: emptyDrawer() }, cari: { usd: 0, eur: 0, try: 0, logs: [] }, debts: [], rates: { usd: 0, eur: 0, g24: 0, g22: 0, updated: 0, source: '' }, settings: defaultSettings(), rent: { tenants: [] }, history: [], musteri: { logs: [] }, loans: [] });
+const emptyState = () => ({ version: APP_VERSION, drawer: 'd1', safe: { d1: emptyDrawer(), d2: emptyDrawer() }, cari: { usd: 0, eur: 0, try: 0, logs: [] }, debts: [], rates: { usd: 0, eur: 0, g24: 0, g22: 0, updated: 0, source: '' }, settings: defaultSettings(), rent: { tenants: [] }, history: [], musteri: { logs: [] }, loans: [], bag: { logs: [], lastCount: 0 } });
 
 function fixLog(l) {
   const o = Object.assign({}, l);
@@ -112,6 +112,10 @@ function migrate(s) {
   out.history = Array.isArray(s.history) ? s.history.filter(h => h && /^\d{4}-\d{2}-\d{2}$/.test(h.d)).map(h => ({ d: h.d, d1: num(h.d1), d2: num(h.d2), all: num(h.all) })) : [];
   if (s.rates && typeof s.rates === 'object') ['usd', 'eur', 'g24', 'g22', 'updated'].forEach(k => out.rates[k] = num(s.rates[k]));
   if (s.rates && s.rates.source) out.rates.source = String(s.rates.source);
+  // 8. sürüm: çanta (eski veride yoksa boş başlar)
+  const bg = s.bag && Array.isArray(s.bag.logs) ? s.bag.logs : [];
+  out.bag.logs = bg.filter(l => l && CUR.includes(l.cur)).map(l => ({ id: l.id || uid(), cur: l.cur, type: ['in', 'out', 'toSafe', 'fromSafe', 'count'].includes(l.type) ? l.type : 'in', amount: num(l.amount), ts: num(l.ts), date: String(l.date || ''), note: String(l.note || ''), safeLogId: String(l.safeLogId || ''), created: num(l.created) }));
+  out.bag.lastCount = s.bag ? num(s.bag.lastCount) : 0;
   // 6. sürüm: müşteri hesabı ve ödünç kayıtları (eski veride yoksa boş başlar)
   const mus = s.musteri && Array.isArray(s.musteri.logs) ? s.musteri.logs : [];
   out.musteri.logs = mus.map(l => ({ id: l.id || uid(), type: l.type === 'borc' ? 'borc' : 'odeme', amount: num(l.amount), ts: num(l.ts) || parseTr(l.date), date: String(l.date || ''), who: String(l.who || ''), note: String(l.note || ''), cariLogId: String(l.cariLogId || ''), created: num(l.created) }));
@@ -298,10 +302,10 @@ function renderSafe() {
   if (!d.g22.length) $('goldList').append(txt('div', 'Henüz kayıtlı 22 ayar altın yok.', 'empty'));
   const q = $('safeSearch').value.trim().toLocaleLowerCase('tr-TR');
   const list = d.logs.filter(l => matches(q, l.note, l.date, assetLabel[l.asset] || l.asset, fmt(l.amount), PURPOSE[l.purpose] || ''));
-  renderLoans();
+  renderLoans(); renderBag();
   $('safeLogs').replaceChildren();
   list.slice(0, 100).forEach(l => {
-    const tag = l.purpose && PURPOSE[l.purpose] ? '[' + PURPOSE[l.purpose] + '] ' : l.loanId ? '[Ödünç geri] ' : '';
+    const tag = l.purpose && PURPOSE[l.purpose] ? '[' + PURPOSE[l.purpose] + '] ' : l.loanId ? '[Ödünç geri] ' : l.bagId ? '[Çanta] ' : '';
     const el = record(tag + String(l.note || l.asset || 'Kasa işlemi'), String(l.date || '') + ' · Kalan: ' + fmt(l.after) + ' ' + String(l.unit || ''), (l.type === 'out' ? '−' : '+') + fmt(l.amount) + ' ' + String(l.unit || ''), l.type === 'out');
     if (['USD', 'EUR', 'TRY', 'G24'].includes(l.asset)) { const b = button('Düzenle', 'small', () => editCashLog(l.id)); el.append(b); }
     $('safeLogs').append(el);
@@ -475,6 +479,7 @@ $('txForm').addEventListener('submit', e => {
 function editCashLog(id) {
   const l = state.safe[state.drawer].logs.find(x => x.id === id);
   if (!l || !['USD', 'EUR', 'TRY', 'G24'].includes(l.asset)) return;
+  if (l.bagId && state.bag.logs.some(x => x.id === l.bagId)) return alert('Bu kayıt çantaya bağlı. Değiştirmek için çanta kartındaki "Çanta hareketleri" listesini kullan.');
   if (l.loanId && state.loans.some(x => x.id === l.loanId)) return alert('Bu kayıt bir ödünce bağlı. Değiştirmek için çekmecedeki "Kendime ödünç" kartını kullan (geri koy veya ödünç kaydını sil).');
   $('editCashTitle').textContent = 'Kasa kaydını düzenle · ' + (assetLabel[l.asset] || l.asset);
   $('editCashAmount').value = l.amount; $('editCashNote').value = l.note || '';
@@ -943,6 +948,94 @@ function unpayRent(id, mk) {
     delete t.pays[mk]; save();
   });
 }
+
+/* ---------- çanta (sadece takip; hiçbir toplama girmez) ---------- */
+const BAG_DRAWER = 'd1';
+const BAG_SIGN = { in: 1, out: -1, toSafe: -1, fromSafe: 1, count: 1 };
+const BAG_LABEL = { in: 'Çantaya eklendi', out: 'Harcadım', toSafe: 'Kasaya katıldı', fromSafe: 'Kasadan alındı', count: 'Sayım farkı' };
+const bagBal = c => state.bag.logs.filter(l => l.cur === c).reduce((a, l) => a + BAG_SIGN[l.type] * num(l.amount), 0);
+const bagSorted = () => state.bag.logs.slice().sort((a, b) => (b.ts - a.ts) || (b.created - a.created));
+const bagLinked = l => l.safeLogId && hasCashLog(BAG_DRAWER, l.safeLogId);
+function renderBag() {
+  $('bagCard').hidden = state.drawer !== BAG_DRAWER; if ($('bagCard').hidden) return;
+  $('bagCards').replaceChildren(...CUR.map(c => { const el = txt('div', '', 'card'), v = bagBal(c); el.append(txt('div', c === 'try' ? 'TL' : c === 'usd' ? 'Dolar' : 'Euro', 'label'), txt('div', fmt(v) + ' ' + units[c], 'value')); el.lastChild.style.margin = '6px 0 0'; el.lastChild.style.fontSize = '18px'; if (v < -1e-9) el.lastChild.style.color = 'var(--red)'; return el; }));
+  $('bagLastCount').textContent = state.bag.lastCount ? 'Son sayım: ' + fmtDate(state.bag.lastCount) : 'Henüz sayım yapılmadı.';
+  const list = bagSorted();
+  $('bagLogSummary').textContent = 'Çanta hareketleri (' + list.length + ')';
+  $('bagLogs').replaceChildren(...(list.length ? list.slice(0, 150).map(l => {
+    const sign = BAG_SIGN[l.type] * num(l.amount);
+    const el = record(BAG_LABEL[l.type] + (l.note ? ' · ' + l.note : ''), fmtDate(l.ts), (sign < 0 ? '−' : '+') + fmt(Math.abs(sign)) + ' ' + units[l.cur], sign < 0);
+    el.append(button('Düzenle', 'small', () => openBag(l.type, l.id))); return el;
+  }) : [txt('div', 'Henüz hareket yok.', 'empty')]));
+}
+function openBag(type, id) {
+  const l = id ? state.bag.logs.find(x => x.id === id) : null; if (l) type = l.type;
+  $('bagForm').reset(); $('bagDialog').dataset.type = type; $('bagDialog').dataset.id = id || '';
+  const k = drawerName(BAG_DRAWER);
+  $('bagTitle').textContent = (l ? 'Düzenle · ' : '') + { in: 'Çantaya ekle', out: 'Çantadan harcadım', toSafe: 'Çantadan kasaya kattım', fromSafe: 'Kasadan çantaya aldım', count: 'Sayım farkı' }[type];
+  const info = { in: 'Çantadaki para artar. Kasa değişmez.', out: 'Çantadaki para düşer. Kasa değişmez.', toSafe: 'Çantadan düşer, ' + k + ' kasasına eklenir.', fromSafe: k + ' kasasından düşer, çantaya eklenir.', count: 'Akşam sayımında bulunan fark. Sadece silinebilir.' }[type];
+  $('bagInfo').textContent = info;
+  $('bagCur').value = l ? l.cur : 'try'; $('bagAmount').value = l ? Math.abs(l.amount) : ''; $('bagNote').value = l ? l.note : '';
+  $('bagCur').disabled = !!l; $('bagAmount').disabled = type === 'count';
+  $('bagForm').querySelector('[type=submit]').hidden = type === 'count';
+  $('bagDelete').hidden = !l; $('bagDialog').showModal();
+}
+document.querySelectorAll('[data-bag]').forEach(b => b.onclick = () => openBag(b.dataset.bag));
+$('bagForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const type = $('bagDialog').dataset.type, id = $('bagDialog').dataset.id, cur = $('bagCur').value, amount = Number($('bagAmount').value), note = $('bagNote').value.trim();
+  if (!positive(amount)) return alert('Geçerli miktar gir.');
+  const l = id ? state.bag.logs.find(x => x.id === id) : null;
+  const have = bagBal(l ? l.cur : cur) + (l ? BAG_SIGN[l.type] * -1 * l.amount : 0); // düzenlemede eski hali hariç bakiye
+  if ((type === 'out' || type === 'toSafe') && amount > have + 1e-9) return alert('Çantada yeterli ' + names[l ? l.cur : cur] + ' görünmüyor (' + fmt(have) + ' ' + units[l ? l.cur : cur] + '). Önce "Çantaya ekle" veya akşam sayımı yap.');
+  const ok = atomic(() => {
+    if (l) {
+      if (bagLinked(l) && adjustCashLog(l.safeLogId, amount, false, BAG_DRAWER, safeNote(type, note), true) === false) return false;
+      l.amount = amount; l.note = note; return;
+    }
+    const st = stamp(), log = { id: uid(), cur, type, amount, ts: st.ts, date: st.date, note, safeLogId: '', created: Date.now() };
+    if (type === 'toSafe') log.safeLogId = addCash(BAG_DRAWER, cur, 'in', amount, safeNote(type, note), { bagId: log.id }).id;
+    if (type === 'fromSafe') {
+      if (amount > num(state.safe[BAG_DRAWER][cur]) + 1e-9) { alert(drawerName(BAG_DRAWER) + ' kasasında yeterli ' + names[cur] + ' yok.'); return false; }
+      log.safeLogId = addCash(BAG_DRAWER, cur, 'out', amount, safeNote(type, note), { bagId: log.id }).id;
+    }
+    state.bag.logs.push(log);
+  });
+  if (ok) $('bagDialog').close();
+});
+function safeNote(type, note) { return (type === 'toSafe' ? 'Çantadan kasaya' : 'Kasadan çantaya') + (note ? ': ' + note : ''); }
+$('bagDelete').onclick = () => {
+  const id = $('bagDialog').dataset.id, l = state.bag.logs.find(x => x.id === id); if (!l) return;
+  const linked = bagLinked(l);
+  if (!confirm('Bu çanta kaydı silinsin mi?' + (linked ? ' ' + drawerName(BAG_DRAWER) + ' kasasındaki bağlı hareket de silinecek.' : ''))) return;
+  const ok = withUndo('Çanta kaydı silindi', () => atomic(() => {
+    if (linked && adjustCashLog(l.safeLogId, 0, true, BAG_DRAWER, '', true) === false) return false;
+    state.bag.logs = state.bag.logs.filter(x => x.id !== id);
+  }));
+  if (ok) $('bagDialog').close();
+};
+// Akşam sayımı: sayılan miktar ile olması gereken karşılaştırılır
+$('bagCountBtn').onclick = () => {
+  $('bagCountForm').reset();
+  $('bagCountRows').replaceChildren(...CUR.map(c => {
+    const f = txt('label', '', 'field'), sp = txt('span', (c === 'try' ? 'TL' : c === 'usd' ? 'Dolar' : 'Euro') + ' · olması gereken: ' + fmt(bagBal(c)) + ' ' + units[c]);
+    const inp = document.createElement('input'); inp.type = 'number'; inp.step = 'any'; inp.min = '0'; inp.inputMode = 'decimal'; inp.id = 'bagCnt_' + c; inp.placeholder = 'Saydığın ' + units[c];
+    inp.addEventListener('input', bagCountHint); f.append(sp, inp); return f;
+  }));
+  bagCountHint(); $('bagCountDialog').showModal();
+};
+function bagCountDiffs() { return CUR.map(c => { const v = $('bagCnt_' + c).value.trim(); return v === '' ? null : { c, diff: Math.round((num(v) - bagBal(c)) * 100) / 100 }; }).filter(Boolean); }
+function bagCountHint() {
+  const d = bagCountDiffs();
+  $('bagCountHint').textContent = !d.length ? '' : d.map(x => Math.abs(x.diff) < 0.005 ? (units[x.c] + ': tuttu ✓') : (units[x.c] + ': ' + fmt(Math.abs(x.diff)) + ' ' + (x.diff < 0 ? 'eksik' : 'fazla'))).join(' · ') + (d.some(x => Math.abs(x.diff) >= 0.005) ? '. Kaydedersen fark "sayım farkı" olarak yazılır ve bakiye saydığına eşitlenir.' : '');
+}
+$('bagCountForm').addEventListener('submit', e => {
+  e.preventDefault(); const d = bagCountDiffs();
+  if (!d.length) return alert('En az bir birim için saydığın miktarı yaz.');
+  const note = $('bagCountNote').value.trim(), st = stamp();
+  d.filter(x => Math.abs(x.diff) >= 0.005).forEach(x => state.bag.logs.push({ id: uid(), cur: x.c, type: 'count', amount: x.diff, ts: st.ts, date: st.date, note: (x.diff < 0 ? 'eksik çıktı' : 'fazla çıktı') + (note ? ' · ' + note : ''), safeLogId: '', created: Date.now() }));
+  state.bag.lastCount = st.ts; $('bagCountDialog').close(); save();
+});
 
 /* ---------- kendime ödünç (çekmeceden alınıp geri konan para) ---------- */
 function renderLoans() {
